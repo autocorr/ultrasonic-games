@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Offline cache (classic worker). Every file is cached under one version, or none is.
 // No skipWaiting: an update takes over only once no page is using the old version.
+// Older Safari notices an update only if this file itself changes, so the build stamps the version here.
+// Version: f0146317a8be12e1
 importScripts("precache.js");
 
 const SCOPE = self.registration.scope;

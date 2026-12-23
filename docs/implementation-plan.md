@@ -126,6 +126,9 @@ Conclusions:
 - [x] `LOOP` level search, from −24 dB upwards
 
 > **Gate 1: can phones make and hear the sound?** Run `ENV` once and `LOOP` on every audio path, on each phone, at about half media volume.
+> Test **one device at a time**, with the others silent: every phone plays the same sounds. On iPhone and iPad,
+> fully close Safari before each run, because audio state can carry over (K1). If the paths give different
+> results, run the best one again alone in a fresh session.
 > - *Pass:* at least 12 dB SNR across 17.5–19.5 kHz on one path per phone, with a stable loopback delay.
 > - *Only lower frequencies work:* move the band down and accept that more people will hear it.
 > - *iPhone call speaker only:* test whether two phones 30 cm apart still link; if so, require close play.
@@ -188,8 +191,8 @@ Each needs only a game folder and a 24-bit state definition.
 
 Passing tests here never closes a gate. Test files are independent, so Node can run them in parallel.
 
-**Reporting a field test:** send the phone model, OS version, distance, place, and each report code,
-plus any event codes. If a result makes no sense, export a WAV as well.
+**Reporting a field test:** send the phone model, OS version, **media volume** (the page cannot read it),
+distance, place, the site version shown on the page, and each report code, plus any event codes. If a result makes no sense, export a WAV as well.
 
 ## Field results
 
@@ -200,6 +203,17 @@ plus any event codes. If a result makes no sense, export a WAV as well.
 ## Worklog
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
+
+### 2026-12-23: Audit and fixes
+- A reviewer with no part in the work audited the commit. Verdict: not ready, with one blocker.
+- **Blocker, fixed:** `LOOP` compared tones only with the noise before the test. Noise suppression, or a room
+  that got louder, could therefore turn a failure into a clean-looking pass, overstated by up to 30 dB.
+- Also fixed: a single knock ended the level search; a delay shift after the first chirps went unseen; each
+  audio path now settles for 1 s; Safari 15 and older would never have received site updates.
+- Added instructions to test one device at a time and to record media volume and site version.
+- Checked by rerunning the reviewer's experiments (readings now within about 3 dB of the truth in the cases that
+  failed), and by confirming that the new analysis tests fail against the old code.
+- Known limit: a phone cannot tell its own chirps from another phone's. Only testing one at a time avoids this.
 
 ### 2026-12-23: M0 and M1 built
 - Built by three implementers in parallel (site shell, audio, report codes), then an integrator who wrote the

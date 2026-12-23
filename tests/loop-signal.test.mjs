@@ -66,8 +66,10 @@ test('stimulus has the specified layout and level', () => {
   assert.equal(layout.chirp.length, 1024);
   assert.equal(layout.tones.length, 9);
   assert.ok(stimulus.subarray(0, layout.silence.length).every((v) => v === 0));
-  const last = layout.tones.at(-1);
-  assert.ok(stimulus.length - (last.start + last.length) >= RATE);
+  const lastTone = layout.tones.at(-1);
+  assert.equal(layout.chirp.endStarts.length, 3);
+  assert.ok(layout.chirp.endStarts[0] > lastTone.start + lastTone.length);
+  assert.ok(stimulus.length - (layout.chirp.endStarts[2] + layout.chirp.length) >= RATE);
   let peak = 0;
   for (const v of stimulus) peak = Math.max(peak, Math.abs(v));
   assert.ok(peak > 0.69 && peak <= 0.7001, `${peak}`);
@@ -172,4 +174,72 @@ test('the transmit level scales the stimulus and nothing else', () => {
   let peak = 0;
   for (const v of makeLoopStimulus(RATE, 6).samples) peak = Math.max(peak, Math.abs(v));
   assert.ok(peak <= 0.7001, 'never above the limit');
+});
+
+/** Noise in 2 kHz around each tone, against tone amplitude 0.07: what an honest reading should say. */
+const honest = (rms) => 10 * Math.log10(0.07 ** 2 / 2 / (rms ** 2 / 12));
+const LEAD_END = PLAY_START - START + layout.silence.length;
+
+test('noise that is quieter in the lead-in than during the tones does not inflate the SNR', () => {
+  // Noise suppression that mutes silence, or a room that gets louder, by 20 and 30 dB.
+  for (const [factor, noise] of [[0.1, 0.03], [0.0316, 0.03], [0.1, 0.1]]) {
+    const hush = addNoise(new Float32Array(stimulus.length + 9600), noise, 31);
+    for (let i = 0; i < LEAD_END + 4000; i++) hush[i] *= factor;
+    const result = analyze(capture({ noise: 0 }).map((v, i) => v + hush[i]));
+    assert.equal(result.heard, true);
+    for (const value of result.snrDb) {
+      assert.ok(Math.abs(value - Math.max(0, honest(noise))) < 3, `${value} vs ${honest(noise)}`);
+    }
+  }
+});
+
+test('zeros from a starting microphone are not taken for low noise', () => {
+  const late = capture({ noise: 0.03 });
+  late.fill(0, 0, PLAY_START - START + 0.5 * RATE); // 0.2 s of real audio is left
+  const result = analyze(late);
+  for (const value of result.snrDb) assert.ok(Math.abs(value - honest(0.03)) < 3, `${value}`);
+  assert.ok(Math.abs(result.noiseFloorDbfs - 10 * Math.log10(0.03 ** 2 / 12 / 0.5)) < 1.5, `${result.noiseFloorDbfs}`);
+  late.fill(0, 0, LEAD_END - 1000);
+  assert.equal(analyze(late).noiseFloorDbfs, null);
+  assert.deepEqual(analyze(late).snrDb, Array(9).fill(null));
+});
+
+/** Everything heard from `at` (stimulus time) onwards arrives `shift` samples later. */
+function shiftedFrom(at, shift) {
+  const x = capture({ noise: 0 });
+  const from = PLAY_START - START + 4800 + at;
+  const y = x.slice();
+  y.fill(0, from, Math.max(from, from + shift));
+  y.set(x.subarray(from, x.length - Math.max(0, shift)), from + shift);
+  return addNoise(y, 0.001, 12);
+}
+
+test('a delay that shifts after the opening chirps is seen, and cannot pass as weak tones', () => {
+  const at = layout.tones[2].start - 2000;
+  for (const ms of [8, -8]) {
+    const small = analyze(shiftedFrom(at, ms * 48));
+    assert.ok(Math.abs(small.delayVarMs - 8) < 0.5, `${small.delayVarMs}`);
+    assert.ok(small.snrDb.every((v) => v > 20));
+  }
+  const large = analyze(shiftedFrom(at, 120 * 48));
+  assert.equal(large.heard, true);
+  assert.ok(Math.abs(large.delayVarMs - 120) < 0.5, `${large.delayVarMs}`);
+  assert.deepEqual(large.snrDb, Array(9).fill(null));
+});
+
+test('closing chirps that are missing leave the delay unconfirmed', () => {
+  const x = capture();
+  x.fill(0, PLAY_START - START + 4800 + layout.chirp.endStarts[0] - 100);
+  const result = analyze(addNoise(x, 0.0001, 13));
+  assert.equal(result.heard, true);
+  assert.equal(result.delayVarMs, null);
+});
+
+test('clipping counts only while the test is sounding', () => {
+  const x = capture();
+  const at = PLAY_START - START + 4800;
+  x[at + layout.tones[3].start - 2000] = 1; // a knock in a gap
+  assert.equal(analyze(x).clipped, false);
+  x[at + layout.tones[3].start + 2000] = 1;
+  assert.equal(analyze(x).clipped, true);
 });

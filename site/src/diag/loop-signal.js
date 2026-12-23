@@ -10,6 +10,8 @@ const CHIRP = { length: 1024, f0: 6000, f1: 8000 };
 // Uneven spacing, so that a wrong delay cannot line up with more than one chirp.
 const CHIRP_AT_S = [0, 0.13, 0.31];
 const LEAD_S = 0.7;
+const TONE_MARGIN_S = 0.02; // tones are measured this far inside their edges
+const BESIDE_HZ = [200, 300, 400, 600, 700, 800]; // where noise is sampled either side of a playing tone
 const MAX_DELAY_S = 1;
 
 // Detection thresholds on the normalised matched filter (1 = a perfect copy, noise is about 0.15).
@@ -45,7 +47,7 @@ function makeChirp(sampleRate) {
  * @param {number} [levelDb] transmit level (architecture 4.1): 0 is the 0.7 peak, negative is quieter
  * @returns {{samples: Float32Array, layout: {
  *   sampleRate: number, length: number, silence: {start: number, length: number},
- *   chirp: {length: number, f0: number, f1: number, starts: number[]},
+ *   chirp: {length: number, f0: number, f1: number, starts: number[], endStarts: number[]},
  *   tones: {freq: number, start: number, length: number}[]}}}
  */
 export function makeLoopStimulus(sampleRate, levelDb = 0) {
@@ -61,10 +63,12 @@ export function makeLoopStimulus(sampleRate, levelDb = 0) {
     position += toneLength + toneGap;
     return tone;
   });
-  const length = position + at(MAX_DELAY_S + 0.15);
+  // The same chirps again, to show whether the delay held while the tones played.
+  const endStarts = CHIRP_AT_S.map((s) => position + at(s));
+  const length = endStarts[endStarts.length - 1] + CHIRP.length + at(MAX_DELAY_S + 0.05);
   const samples = new Float32Array(length);
   const chirp = makeChirp(sampleRate);
-  for (const start of starts) samples.set(chirp, start);
+  for (const start of [...starts, ...endStarts]) samples.set(chirp, start);
   const edge = at(0.01);
   for (const tone of tones) {
     for (let i = 0; i < tone.length; i++) {
@@ -74,7 +78,7 @@ export function makeLoopStimulus(sampleRate, levelDb = 0) {
   for (let i = 0; i < length; i++) samples[i] *= gain;
   return {
     samples,
-    layout: { sampleRate, length, silence: { start: 0, length: lead }, chirp: { ...CHIRP, starts }, tones },
+    layout: { sampleRate, length, silence: { start: 0, length: lead }, chirp: { ...CHIRP, starts, endStarts }, tones },
   };
 }
 
@@ -164,8 +168,7 @@ function firstArrival({ rho, amplitude }, strongest, sampleRate) {
 }
 
 /** Delay of each chirp in samples, or null if the three are not all convincingly present. */
-function findChirps(samples, start, playStart, layout, sampleRate) {
-  const { starts, length } = layout.chirp;
+function findChirps(samples, start, playStart, { starts, length }, sampleRate) {
   const maxDelay = Math.round(MAX_DELAY_S * sampleRate);
   const jitter = Math.round(0.025 * sampleRate);
   // Index in the capture where the first chirp would sit with zero delay.
@@ -272,6 +275,35 @@ function bandPower(bins, sampleRate, low, high) {
   return power;
 }
 
+/** Whether any of the given [from, length] stretches reaches full scale. */
+function clips(samples, stretches) {
+  return stretches.some(([from, length]) => {
+    for (let i = Math.max(0, from); i < Math.min(samples.length, from + length); i++) {
+      if (Math.abs(samples[i]) >= CLIP_LEVEL) return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * The usable end of the silent lead-in, as [from, length]. Some microphones deliver exact zeros while
+ * starting, or between sounds; that is no signal, not low noise. Null if too little real audio is left.
+ */
+function realSilence(samples, from, length, sampleRate) {
+  if (from < 0 || from + length > samples.length) return null;
+  const longRun = Math.round(0.01 * sampleRate);
+  let begin = from;
+  let zeros = 0;
+  for (let i = from; i < from + length; i++) {
+    zeros = samples[i] === 0 ? zeros + 1 : 0;
+    if (zeros >= longRun) begin = i + 1;
+  }
+  const left = from + length - begin;
+  return left >= 0.15 * sampleRate ? [begin, left] : null;
+}
+
+const median = (values) => [...values].sort((a, b) => a - b)[values.length >> 1];
+
 /** Mean power of a sinusoid at `freq` estimated over overlapping Hann windows. */
 function tonePower(samples, from, length, freq, sampleRate) {
   const hop = WINDOW / 2;
@@ -309,23 +341,18 @@ function tonePower(samples, from, length, freq, sampleRate) {
  * @param {number} input.sampleRate
  * @returns {{heard: boolean, delayMs: number|null, delayVarMs: number|null, snrDb: (number|null)[],
  *   noiseFloorDbfs: number|null, clipped: boolean}}
- *   delayVarMs is the spread between the three chirps. snrDb entries are never below 0: 0 means the tone was
- *   at or under the noise. An entry is null only if it could not be measured (the recording ends too
- *   early, or was digital silence); all are null when the chirps were not heard.
+ *   delayVarMs is the spread between all six chirps, or null if the last three were not heard, so that the
+ *   delay is unconfirmed. SNR uses the louder of the noise before and beside each tone. snrDb entries are
+ *   never below 0: 0 means the tone was at or under the noise. An entry is null only if it could not be
+ *   measured (the recording ends too early, or was digital silence); all are null when the chirps were not
+ *   heard, or when the delay moved so far that the tones cannot be located.
  */
 export function analyzeLoop({ samples, start, playStart, layout, sampleRate }) {
   const origin = playStart - start;
-  let clipped = false;
-  for (let i = Math.max(0, origin); i < Math.min(samples.length, origin + layout.length); i++) {
-    if (Math.abs(samples[i]) >= CLIP_LEVEL) {
-      clipped = true;
-      break;
-    }
-  }
-
   // The lead-in is silent whatever the delay, because nothing can arrive before it is played.
-  const noise = powerSpectrum(samples, origin + layout.silence.start, layout.silence.length);
-  const hasNoise = noise !== null && noise.some((v) => v > 0); // exact zeros: no microphone signal
+  const silence = realSilence(samples, origin + layout.silence.start, layout.silence.length, sampleRate);
+  const noise = silence && powerSpectrum(samples, ...silence);
+  const hasNoise = noise !== null;
   const floor = hasNoise ? bandPower(noise, sampleRate, 17500, 19500) : 0;
   const result = {
     heard: false,
@@ -333,19 +360,29 @@ export function analyzeLoop({ samples, start, playStart, layout, sampleRate }) {
     delayVarMs: null,
     snrDb: layout.tones.map(() => null),
     noiseFloorDbfs: floor > 0 ? 10 * Math.log10(floor / FULL_SCALE_POWER) : null,
-    clipped,
+    clipped: clips(samples, [[origin, layout.length]]),
   };
 
-  const delays = findChirps(samples, start, playStart, layout, sampleRate);
+  const { chirp } = layout;
+  const delays = findChirps(samples, start, playStart, chirp, sampleRate);
   if (!delays) return result;
-  const sorted = [...delays].sort((a, b) => a - b);
-  const delay = sorted[1];
+  const delay = median(delays);
+  const margin = Math.round(TONE_MARGIN_S * sampleRate);
   result.heard = true;
   result.delayMs = (delay / sampleRate) * 1000;
-  result.delayVarMs = ((sorted[2] - sorted[0]) / sampleRate) * 1000;
+  // A knock between the sounds spoils nothing, so only clipping during them counts.
+  result.clipped = clips(samples, [
+    ...[...chirp.starts, ...chirp.endStarts].map((s) => [origin + s + delay, chirp.length]),
+    ...layout.tones.map((t) => [origin + t.start + delay, t.length]),
+  ]);
+  const endDelays = findChirps(samples, start, playStart, { ...chirp, starts: chirp.endStarts }, sampleRate);
+  if (endDelays) {
+    const all = [...delays, ...endDelays];
+    result.delayVarMs = ((Math.max(...all) - Math.min(...all)) / sampleRate) * 1000;
+    if (Math.abs(median(endDelays) - delay) > margin) return result;
+  }
   if (!hasNoise) return result;
 
-  const margin = Math.round(0.02 * sampleRate);
   // Equivalent noise bandwidth of one Hann window is 1.5 bins.
   const toneBandwidth = (1.5 * sampleRate) / WINDOW;
   result.snrDb = layout.tones.map((tone) => {
@@ -355,15 +392,20 @@ export function analyzeLoop({ samples, start, playStart, layout, sampleRate }) {
     const measured = tonePower(samples, from, length, tone.freq, sampleRate);
     // At least 16-bit quantisation noise, so a gated microphone cannot produce a huge ratio.
     const band = Math.max(bandPower(noise, sampleRate, tone.freq - 1000, tone.freq + 1000), 1e-11);
-    const quiet = tonePower(samples, origin + layout.silence.start, layout.silence.length, tone.freq, sampleRate);
+    const quiet = tonePower(samples, ...silence, tone.freq, sampleRate);
     const floorHere = Math.max(quiet, (band * toneBandwidth) / 2000);
-    // Noise next to the tone while it plays, in case it is louder than during the silence.
-    const beside = (tonePower(samples, from, length, tone.freq - 300, sampleRate) +
-      tonePower(samples, from, length, tone.freq + 300, sampleRate)) / 2;
+    // Noise next to the tone while it plays. It can be louder than during the silence: noise suppression
+    // often mutes silence but not sound, and rooms change.
+    let beside = 0;
+    for (const hz of BESIDE_HZ) {
+      beside += tonePower(samples, from, length, tone.freq - hz, sampleRate) +
+        tonePower(samples, from, length, tone.freq + hz, sampleRate);
+    }
+    beside /= 2 * BESIDE_HZ.length;
     // A tone is a narrow peak, well above what was there during silence.
     const detected = measured >= 4 * floorHere && measured >= 4 * beside;
     const excess = detected ? measured - floorHere : measured - Math.max(floorHere, beside);
-    const noisePower = detected ? band : Math.max(band, (beside * 2000) / toneBandwidth);
+    const noisePower = Math.max(band, (beside * 2000) / toneBandwidth);
     return excess > noisePower ? 10 * Math.log10(excess / noisePower) : 0;
   });
   return result;

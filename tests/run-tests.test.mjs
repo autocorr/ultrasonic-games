@@ -51,9 +51,33 @@ test('never passing ends at 0 dB: P03 if weak, A07 if not heard at all', async (
 
 test('clipping stops the search, and too quiet is not claimed', async () => {
   const s = await search((level) => heard(5, { clipped: level === -12 }));
-  assert.deepEqual([s.tried, s.reason, s.codes], [[-24, -18, -12], 'clipped', []]);
+  assert.deepEqual([s.tried, s.reason, s.codes], [[-24, -18, -12, -12], 'clipped', []]);
   const passing = await search(() => heard(20, { clipped: true }));
   assert.equal(passing.reason, 'pass');
+});
+
+test('one knock or glitch repeats the level instead of ending the search', async () => {
+  let first = true;
+  const once = (bad) => (level) => {
+    if (level !== -24 || !first) return heard(level + 32);
+    first = false;
+    return bad;
+  };
+  const knock = await search(once(unheard({ clipped: true })));
+  assert.deepEqual([knock.tried, knock.levelDb, knock.reason], [[-24, -24, -18], -18, 'pass']);
+  first = true;
+  const jump = await search(once(heard(null, { delayVarMs: 120 })));
+  assert.deepEqual([jump.tried, jump.levelDb, jump.reason, jump.codes], [[-24, -24, -18], -18, 'pass', ['A08']]);
+});
+
+test('an unconfirmed or jumping delay never passes, and is described as such', async () => {
+  const open = await search(() => heard(20, { delayVarMs: null }));
+  assert.equal(open.reason, 'last');
+  assert.match(describeLoop(open).headline, /not confirmed/);
+  const lost = await search(() => heard(null, { delayVarMs: 120 }));
+  assert.equal(lost.reason, 'last');
+  assert.match(describeLoop(lost).headline, /jumped/);
+  assert.deepEqual(lost.codes, ['A08']);
 });
 
 test('one chosen level below 0 dB raises neither A07 nor P03', async () => {
@@ -121,17 +145,21 @@ const ENV = {
 const DELAY = 4800;
 
 /** A session whose microphone hears its own playback, faster than real time. */
-function fakeSession({ gain = 0.1, noise = 0.0005, onBlock = () => {}, stallAfter = Infinity } = {}) {
+function fakeSession({
+  gain = 0.1, noise = 0.0005, onBlock = () => {}, stallAfter = Infinity, lateTimes = 0, zerosFor = 0,
+} = {}) {
   const rate = 48000;
   const listeners = new Set();
   const playing = [];
   let now = 0;
   let seed = 7;
   const session = {
-    sampleRate: rate, closed: false, blocks: 0, played: [],
+    sampleRate: rate, closed: false, blocks: 0, played: [], asked: [],
     now: () => now,
     onCapture(cb) { listeners.add(cb); return () => listeners.delete(cb); },
     play(samples, at) {
+      session.asked.push(at - now);
+      if (session.asked.length <= lateTimes) return Promise.resolve({ started: false, late: true });
       session.played.push(samples.reduce((m, v) => Math.max(m, v), 0));
       playing.push({ samples: samples.slice(), at: at + DELAY });
       return Promise.resolve({ started: true, late: false });
@@ -145,6 +173,7 @@ function fakeSession({ gain = 0.1, noise = 0.0005, onBlock = () => {}, stallAfte
       for (let i = 0; i < 1024; i++) {
         seed = (seed * 48271) % 2147483647;
         samples[i] = noise * (seed / 1073741824 - 1);
+        if (now + i < zerosFor) samples[i] = 0;
         for (const p of playing) samples[i] += gain * (p.samples[now + i - p.at] ?? 0);
       }
       const start = now;
@@ -220,6 +249,36 @@ test('the reported level is the last one played, and playback gets louder only a
   assert.equal(b.results[0].verdict, 'ok');
   assert.equal(b.log.summary(), '');
   await assertIdle(b);
+});
+
+test('playback that would start late is scheduled again further ahead, then given up as A10', async () => {
+  const b = bench({ open: () => fakeSession({ lateTimes: 2 }) });
+  await b.runner.runLoop(0);
+  const [first, second, third] = b.sessions[0].asked;
+  assert.ok(first < second && second < third);
+  assert.equal(b.results[0].verdict, 'ok');
+  assert.equal(decodeReport(b.results[0].code).values.delayMs, 100);
+  const never = bench({ open: () => fakeSession({ lateTimes: Infinity }) });
+  await never.runner.runLoop(0);
+  assert.deepEqual(shape(never), [['LOOP', 0, 'A10']]);
+  await assertIdle(never);
+});
+
+test('a page already hidden when audio opens is an interruption', async () => {
+  const b = bench({ isHidden: () => true, askTap: null });
+  await b.runner.runLoop(0);
+  assert.deepEqual(shape(b), [['LOOP', 0, 'A05']]);
+  assert.equal(b.sessions[0].played.length, 0);
+  await assertIdle(b);
+});
+
+test('a microphone that starts with silence does not pass at too low a level', async () => {
+  const level = async (zerosFor) => {
+    const b = bench({ open: () => fakeSession({ gain: 0.03, noise: 0.005, zerosFor }) });
+    await b.runner.runLoop(0);
+    return decodeReport(b.results[0].code).values.levelDb;
+  };
+  assert.equal(await level(0.75 * 48000), await level(0));
 });
 
 test('a chosen level is played once', async () => {

@@ -23,7 +23,7 @@ async function makeSite(t) {
   await mkdir(join(dir, "src"));
   await writeFile(join(dir, "index.html"), "<p>one</p>");
   await writeFile(join(dir, "src", "a.js"), "export {};");
-  await writeFile(join(dir, "sw.js"), "// worker");
+  await writeFile(join(dir, "sw.js"), "// Version: none\n// worker");
   return dir;
 }
 
@@ -37,7 +37,7 @@ test("lists every deployable file with its hash, except the worker and the list"
     await writeFile(join(dir, junk), "x");
   }
   await writeFile(join(dir, "precache.js"), "old");
-  const { files } = parse(await buildPrecache(dir));
+  const { files } = parse((await buildPrecache(dir)).precache);
   assert.deepEqual(files.map((f) => f.url), ["index.html", "src/a.js"]);
   const hash = createHash("sha256").update("<p>one</p>").digest("base64");
   assert.equal(files[0].integrity, `sha256-${hash}`);
@@ -45,14 +45,29 @@ test("lists every deployable file with its hash, except the worker and the list"
 
 test("the version changes with any file or the worker, and only then", async (t) => {
   const dir = await makeSite(t);
-  const version = async () => parse(await buildPrecache(dir)).version;
+  const version = async () => parse((await buildPrecache(dir)).precache).version;
   const first = await version();
   assert.equal(await version(), first);
   await writeFile(join(dir, "src", "a.js"), "export const x = 1;");
   const second = await version();
   assert.notEqual(second, first);
-  await writeFile(join(dir, "sw.js"), "// worker 2");
+  await writeFile(join(dir, "sw.js"), "// Version: none\n// worker 2");
   assert.notEqual(await version(), second);
+});
+
+test("any change to the site changes sw.js itself, which is all old Safari looks at", async (t) => {
+  const dir = await makeSite(t);
+  const worker = () => readFile(join(dir, "sw.js"), "utf8");
+  run("--root", dir);
+  const first = await worker();
+  assert.match(first, /^\/\/ Version: [0-9a-f]{16}\n\/\/ worker$/);
+  run("--root", dir);
+  assert.equal(await worker(), first, "stable when nothing changed");
+  await writeFile(join(dir, "src", "a.js"), "export const x = 1;");
+  run("--root", dir);
+  assert.notEqual(await worker(), first);
+  await writeFile(join(dir, "sw.js"), first); // a stale stamp alone must be noticed
+  assert.equal(run("--check", "--root", dir).status, 1);
 });
 
 test("--check exits 1 when stale and 0 after writing", async (t) => {

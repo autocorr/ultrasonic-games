@@ -394,11 +394,14 @@ characters or piece colours. Pages must not describe a game by naming a commerci
 | 4 `NET` | 2–6 | Full slot schedule for 60 s: loss per peer, timing, latency |
 
 `LOOP` and `LINK` start at −24 dB and rise in 6 dB steps, stopping at the first level that passes or at 0 dB.
-The report gives the last level used. `LOOP` passes when every tone from 17.5 to 19.5 kHz reaches 12 dB;
-`LINK` passes when fewer than 5% of frames are lost.
+`LOOP` also stops if the microphone clips twice at one level. The report gives the last level used. `LOOP`
+passes when every tone from 17.5 to 19.5 kHz reaches 12 dB and the delay is confirmed; `LINK` passes when fewer than 5% of frames are lost.
 
 `LOOP` measures its delay with three audible chirps in test band T, so it still gives a delay on hardware
-that cannot pass high frequencies. If the chirps are not heard, the delay and SNR fields
+that cannot pass high frequencies. Three more chirps after the tones confirm the delay. If they are not heard,
+the delay variation is "not measured"; if they show a shift above 20 ms, the SNRs are. SNR uses whichever is
+louder: the noise before the test, or the noise beside each tone while it plays. A level that fails while
+clipping, or while the delay shifts, is tried once more. If the opening chirps are not heard, the delay and SNR fields
 are "not measured"; noise floor and clipping are still reported.
 
 It also shows a live spectrum, a slot timeline and an event log, and can export 10 s of raw audio as WAV.

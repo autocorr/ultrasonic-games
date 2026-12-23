@@ -31,12 +31,17 @@ export class Stopped extends Error {
 
 // ---- Level search and its meaning -------------------------------------------
 
-/** Whether a LOOP measurement meets Gate 1. */
+/** The delay moved so far during a run that the tones could not be located (see analyzeLoop). */
+const DELAY_LOST_MS = 20;
+const delayLost = (result) => result.delayVarMs !== null && result.delayVarMs > DELAY_LOST_MS;
+
+/** Whether a LOOP measurement meets Gate 1. The delay must have been confirmed after the tones. */
 export const loopPasses = (result) =>
-  result.heard && BAND.every(({ index }) => result.snrDb[index] !== null && result.snrDb[index] >= PASS_SNR_DB);
+  result.heard && result.delayVarMs !== null && BAND.every(({ index }) => result.snrDb[index] !== null && result.snrDb[index] >= PASS_SNR_DB);
 
 /**
- * Tries levels in order until one passes, the microphone clips, or none is left.
+ * Tries levels in order until one passes, the microphone clips, or none is left. A level that failed while
+ * clipping, or while the delay jumped, is tried once more: a knock or a glitch says nothing about the level.
  * @param {(levelDb: number, index: number) => Promise<object>} measure gives an analyzeLoop result
  * @param {readonly number[]} [levels]
  * @returns {Promise<{levelDb: number, result: object, reason: 'pass'|'clipped'|'last',
@@ -46,8 +51,12 @@ export async function searchLevel(measure, levels = SEARCH_LEVELS) {
   const runs = [];
   for (let i = 0; i < levels.length; i++) {
     const levelDb = levels[i];
-    const result = await measure(levelDb, i);
+    let result = await measure(levelDb, i);
     runs.push({ levelDb, result });
+    if (!loopPasses(result) && (result.clipped || delayLost(result))) {
+      result = await measure(levelDb, i);
+      runs.push({ levelDb, result });
+    }
     const reason = loopPasses(result) ? 'pass' : result.clipped ? 'clipped' : i === levels.length - 1 ? 'last' : null;
     if (reason) return { levelDb, result, reason, runs };
   }
@@ -107,14 +116,32 @@ export function describeLoop({ levelDb, result, reason }) {
   }
   const reached = tones.filter((t) => t.inBand && t.ok);
   const missed = tones.filter((t) => t.inBand && !t.ok);
-  const delay = `Delay ${Math.round(result.delayMs)} ms, ${result.delayVarMs > DELAY_CHANGE_MS
-    ? `varying by ${Math.round(result.delayVarMs)} ms` : 'steady'}.`;
+  const delay = `Delay ${Math.round(result.delayMs)} ms, ${result.delayVarMs === null ? 'not confirmed at the end'
+    : result.delayVarMs > DELAY_CHANGE_MS ? `varying by ${Math.round(result.delayVarMs)} ms` : 'steady'}.`;
+  if (delayLost(result)) {
+    return {
+      verdict: 'warn',
+      headline: `Delay jumped at ${level}`,
+      reading: `The sound shifted during the test, so the tones could not be measured. ${delay}`,
+      advice: 'Close other apps and tabs, then run again.',
+      tones,
+    };
+  }
   if (BAND.every(({ index }) => result.snrDb[index] === null)) {
     return {
       verdict: 'warn',
       headline: `Levels not measured at ${level}`,
       reading: `Chirps heard, but the microphone gives pure silence between sounds, so there is no noise to compare with. ${delay}`,
       advice: 'Try another audio path or browser.',
+      tones,
+    };
+  }
+  if (!missed.length && result.delayVarMs === null) {
+    return {
+      verdict: 'warn',
+      headline: `Delay not confirmed at ${level}`,
+      reading: `17.5–19.5 kHz all reached ${PASS_SNR_DB} dB, but the closing chirps were not heard. ${delay}`,
+      advice: 'Find a quieter place and run again.',
       tones,
     };
   }
@@ -183,6 +210,16 @@ function captureRange(session, from, length, onProgress) {
     });
   });
   return { done, stop: () => stop() };
+}
+
+/** Lets a newly opened microphone settle: some start with silence or a changing gain. */
+async function settle(session, guard, seconds, onProgress) {
+  const capture = captureRange(session, session.now(), Math.round(seconds * session.sampleRate), onProgress);
+  try {
+    await guard.race(capture.done);
+  } finally {
+    capture.stop();
+  }
 }
 
 /** One LOOP measurement at one level, in an open session. */
@@ -417,6 +454,8 @@ export class TestRunner {
       if (envPending) {
         await this.#env(session, guard);
         envPending = false;
+      } else {
+        await settle(session, guard, 1, (fraction) => this.onProgress({ message: `LOOP: ${where}, getting ready`, fraction }));
       }
       if (levels) await this.#loop(session, guard, path, levels, where);
     };
@@ -455,13 +494,7 @@ export class TestRunner {
 
   async #env(session, guard) {
     // Over a second of audio, so that a silent microphone shows (A06) and latencies are known.
-    const settle = captureRange(session, session.now(), Math.round(1.3 * session.sampleRate),
-      (fraction) => this.onProgress({ message: 'ENV: reading audio settings', fraction }));
-    try {
-      await guard.race(settle.done);
-    } finally {
-      settle.stop();
-    }
+    await settle(session, guard, 1.3, (fraction) => this.onProgress({ message: 'ENV: reading audio settings', fraction }));
     const values = await guard.race(this.collect(session));
     this.onResult({ test: 'ENV', path: null, code: encodeReport('ENV', values), event: null, ...describeEnv(values) });
   }
