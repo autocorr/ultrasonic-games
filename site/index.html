@@ -1,0 +1,83 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Ultrasonic Games</title>
+  <meta name="description" content="Phone games that connect by near-ultrasonic sound, with no network.">
+  <meta name="theme-color" content="#f4f3ee" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131418" media="(prefers-color-scheme: dark)">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="src/ui/theme.css">
+  <style>
+    .game { display: flex; gap: var(--space); align-items: flex-start; }
+    .game svg { flex: none; width: 4rem; height: 4rem; }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <h1>Ultrasonic Games</h1>
+    <p class="muted">Play together in one room. The phones talk by high-pitched sound, not a network.</p>
+
+    <p><span id="offline" class="badge" role="status">Checking offline copy…</span></p>
+    <p id="offline-help" class="muted" hidden></p>
+
+    <section class="panel game" aria-labelledby="quads">
+      <!-- One piece, drawn as a single outline with its mark. -->
+      <svg viewBox="0 0 64 64" aria-hidden="true">
+        <path d="M4 12H44V32H60V52H24V32H4Z" fill="var(--accent-1)" stroke="var(--ink)" stroke-width="3" stroke-linejoin="round"/>
+        <circle cx="32" cy="32" r="5" fill="var(--bg)"/>
+      </svg>
+      <div>
+        <h2 id="quads">Quads</h2>
+        <p>Fit falling pieces, clear rows and send junk to your friends.</p>
+        <span class="badge">Coming soon</span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Diagnostics</h2>
+      <p>Check what this phone can hear and send, and get short codes to report.</p>
+      <a class="btn btn-primary" href="diag.html">Open diagnostics</a>
+    </section>
+
+    <p class="muted">Sound is processed on this device and never uploaded.
+      Free software, GPL-3.0-or-later.</p>
+    <noscript><p>This site needs JavaScript.</p></noscript>
+  </main>
+
+  <script>
+    // Classic script: a browser too old for the module below must still say so.
+    window.addEventListener("load", function () {
+      var badge = document.getElementById("offline");
+      if (badge.textContent.indexOf("Checking") !== 0 || document.documentElement.getAttribute("data-ready")) return;
+      badge.className = "badge badge-bad";
+      badge.textContent = "This browser is too old (S03)";
+    });
+  </script>
+  <script type="module">
+    import { watchOffline } from "./src/ui/offline.js";
+
+    const badge = document.getElementById("offline");
+    const help = document.getElementById("offline-help");
+    const show = (kind, text, hint = "") => {
+      badge.className = kind ? `badge badge-${kind}` : "badge";
+      badge.textContent = text;
+      help.textContent = hint;
+      help.hidden = !hint;
+    };
+
+    document.documentElement.setAttribute("data-ready", "1");
+    watchOffline((status, installing) => {
+      if (status === "ready") show("ok", "Ready offline");
+      else if (status === "unsupported") {
+        show("bad", "No offline support", "This browser or connection cannot keep a copy. Use HTTPS, outside private browsing.");
+      } else if (installing) show("warn", "Saving offline copy…");
+      else show("warn", "Not ready offline (S04)", "Stay online and reload this page.");
+    });
+  </script>
+</body>
+</html>

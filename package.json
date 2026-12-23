@@ -1,0 +1,15 @@
+{
+  "name": "ultrasonic-games",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test \"tests/**/*.test.mjs\"",
+    "smoke": "node tools/smoke.mjs",
+    "serve": "node tools/serve.mjs",
+    "precache": "node tools/build-precache.mjs",
+    "decode": "node tools/decode-report.mjs"
+  }
+}

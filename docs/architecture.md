@@ -1,0 +1,460 @@
+# Architecture
+
+This document is the contract for the site: what each part does, and the exact formats they share.
+Plans, open questions, measurements and history are in [implementation-plan.md](implementation-plan.md).
+
+**Protocol version: 1 (draft).** "Must" marks a requirement. Values marked † are provisional until
+the field-test gate named in the plan confirms them.
+
+## 1. Goals and constraints
+
+| # | Requirement |
+|---|---|
+| R1 | Real-time versus play for 2–4 players on phones in the same place; up to 6 if the channel allows |
+| R2 | Devices communicate only by near-ultrasonic sound: no server, WebRTC, Bluetooth or hotspot |
+| R3 | Works in airplane mode once each phone has loaded the site |
+| R4 | Typical event latency (one player's action to its effect on another phone) under about 1 s |
+| R5 | Highest practical frequency and narrowest practical bandwidth |
+| R6 | Static files on GitHub Pages, no backend, no runtime dependencies |
+| R7 | A diagnostics page reports faults as short codes that a person can write down |
+| R8 | Licensed under GPLv3 or later (`GPL-3.0-or-later`) |
+| R9 | Original names, art and sound throughout, in one minimal geometric style |
+| R10 | Transmit at the lowest volume that gives a reliable link, never at maximum by default |
+
+**Audience:** a personal project for friends. It is not monetized, and large numbers of outside users are
+not expected.
+
+**Non-goals:** play over distance, cheat resistance, private communication (anyone nearby can hear
+and forge frames), spectators, and accounts.
+
+**Supported devices**
+
+| Device | Browser | Role |
+|---|---|---|
+| Android phone | Firefox, Chrome | Primary |
+| iPhone, iPad | Safari; other iOS browsers normally share its engine | Primary |
+| Laptop | Firefox, Chrome | Playable with a keyboard; also used for diagnostics |
+
+**Assumption:** every device uses its built-in microphone and speakers, with nothing plugged in or paired.
+External audio is out of scope: the app does not detect it specifically or adapt to it.
+
+**Platform limits that shape the design**
+
+- Microphone access and service workers need HTTPS, which GitHub Pages provides.
+- GitHub Pages cannot set COOP/COEP headers, so `SharedArrayBuffer` is unavailable and must not be used.
+- A page cannot read or set the media volume, and has little control over which built-in speaker is used. Phones
+  have two: the loudspeaker, and the quieter call speaker above the screen.
+- Audio needs a user tap to start, and stops when the page is hidden or the phone locks.
+- Phone speakers and microphones fall off steeply near 20 kHz.
+
+## 2. System overview
+
+Each phone runs its own complete game. A shared seed gives everyone the same random sequence, and
+phones exchange only small, repeated state summaries. There is no lockstep and no shared simulation.
+
+```
+ main thread                      modem worker                  audio worklet
+┌───────────────────────┐      ┌──────────────────────┐      ┌─────────────────┐
+│ UI shell, lobby       │      │ session (lobby/match)│      │ mic capture     │◄─ mic
+│ game host ── game     │◄────►│ link (TDMA, frames)  │◄────►│ timed playback  │─► speaker
+│ renderer, touch, sfx  │ msgs │ phy (modulate/decode)│ PCM  │ sample clock    │
+└───────────────────────┘      └──────────────────────┘      └─────────────────┘
+```
+
+| Layer | Responsibility | Must not know about |
+|---|---|---|
+| `audio` | Permission, routing, capture, sample-accurate playback | Frames, games |
+| `phy` | Frame bytes to samples and back; signal measurements | Slots, sessions |
+| `link` | Slot timing, transmit schedule, loopback calibration | Games |
+| `session` | Join, roster, match start and end, peer loss | Game rules |
+| `game` | Rules, rendering, 24-bit network state | Audio, slots |
+| `diag` | Tests, event codes, reports | Nothing; it may inspect every layer |
+
+`phy`, `link`, `session` and game rules must be pure JavaScript with no DOM or Web Audio use, so they
+run unchanged in Node. Clocks, randomness and I/O are passed in.
+
+## 3. Site
+
+```
+site/
+  index.html          game picker, lobby, match
+  diag.html           diagnostics
+  sw.js               offline cache
+  manifest.webmanifest
+  src/{audio,phy,link,session,diag,ui,shared}/
+  src/games/<id>/     one folder per game
+tests/                Node tests
+tools/                simulator, report decoder
+docs/
+```
+
+- Plain ES modules, with no build step. Development tools may use only Node's standard library.
+- All URLs must be relative, because project sites are served from `/<repository>/`.
+- The service worker precaches every site file under one version and serves cache-first. An update
+  takes effect as a whole on the next launch, never during a session.
+- The UI must show "Ready offline" only after the complete cache is verified.
+- Microphone audio is processed on the device and never uploaded. Raw audio is saved only when the
+  user explicitly exports a recording from diagnostics.
+
+## 4. Audio layer
+
+- The modem runs at 48 000 Hz. The app opens one `AudioContext` at the device's default rate. Only if that
+  is not 48 000 does it reopen the context requesting 48 000. If the rate is still wrong, or the
+  microphone cannot connect, that is error `A03`. This order avoids a fault in
+  Firefox versions before 148, which cannot connect a microphone to a context running at a different rate.
+- One worklet node has both the microphone input and speaker output, so capture and playback share
+  one sample counter. All modem timing uses that counter, never wall-clock time.
+- Capture requests `echoCancellation`, `noiseSuppression` and `autoGainControl` off, then reads back
+  the settings. Echo cancellation treats the modem's own band as something to remove.
+- Capture reads channel 0 only.
+- The routing method is a selectable **audio path**. Diagnostics can test each one:
+
+| Path | Method |
+|---|---|
+| 0 | Processing off, default routing |
+| 1 | As 0, with `navigator.audioSession.type = "play-and-record"` set first |
+| 2 | As 0, with output through a media element and `setSinkId`, where supported |
+| 3 | Echo cancellation on (comparison and last resort) |
+
+Paths 1 and 2 depend on optional browser features. The app must hide a path the browser does not
+support, and path 0 must work without either feature.
+
+- Game sound must be low-passed at 12 kHz. The summed output must never clip: modem peak is at most
+  0.7 of full scale and game sound at most 0.25.
+- The app holds a screen wake lock during a session, where supported.
+- The intended output is the built-in loudspeaker. If the loopback check cannot hear it, that is `A07`.
+
+### 4.1 Transmit level
+
+Loudness is the phone's media volume multiplied by the app's own **transmit level**. A page can neither
+read nor set the media volume, so the app asks for a moderate setting (about half) and controls the level.
+
+- Levels run from 0 dB (the 0.7 peak limit) down to −30 dB in 3 dB steps.
+- What matters is how well **other phones** hear a player, so the level follows their reports, not the
+  player's own microphone. The aim is the lowest level at which the weakest listener reaches the target SNR.
+
+| Profile | Target SNR at the weakest listener † |
+|---|---|
+| N | 14 dB |
+| R, W | 8 dB |
+
+- **Before anyone has reported:** `BEACON`, `JOIN` and `GRANT` cycle through −18, −12, −6 and 0 dB, so
+  distant phones are reached without staying loud.
+- **In the lobby:** `MEMBER` frames report the SNR of one other player at a time. Each phone goes up 3 dB
+  if its weakest listener is below target, and down 3 dB if that listener is more than 6 dB above it. The
+  host adjusts too, and sends `BEACON` at its adjusted level at least every second time.
+- **In a match:** the level never goes down. It goes up 3 dB when the same player's heard mask omits this
+  phone for two cycles in a row.
+- **At 0 dB and still below target:** the app asks the player to move closer, then to raise the media
+  volume one step (`P03`). Echo causes some losses that more volume cannot fix, so distance comes first.
+- Game sound has its own volume setting, unaffected by the transmit level.
+
+## 5. Physical layer
+
+### 5.1 Waveform
+
+Data uses non-coherent M-ary FSK with **one tone at a time**. The constant envelope uses all the
+available peak level and avoids the audible difference tones that simultaneous tones create in small
+speakers. Not relying on phase keeps it tolerant of hand movement.
+
+A frame is a preamble, then data symbols, then a silent guard. All lengths are samples at 48 kHz.
+
+| Profile | Band (kHz) | Tones | Spacing | Symbol | Symbols | Slot (samples) | Slot (ms) |
+|---|---|---|---|---|---|---|---|
+| **N** narrow, default † | 17.5–19.5 | 8 | 250 Hz | 192 | 42 | 10 112 | 210.7 |
+| **R** robust | 17.5–19.5 | 16 | 125 Hz | 384 | 31 | 13 952 | 290.7 |
+| **W** wide | 16.5–19.5 | 16 | 187.5 Hz | 256 | 31 | 9 984 | 208.0 |
+
+- Tone `k` is at `bandLow + (k + 0.5) × spacing`.
+- The preamble is 1024 samples: a constant-amplitude linear chirp rising across the profile's band.
+- The guard is 1024 samples (21.3 ms). It absorbs reverberation, propagation and timing error.
+- Each symbol has 32-sample raised-cosine ramps at both ends.
+- Everyone in a session must use the same profile. It is chosen in the UI and is not negotiated.
+- **Test band T** moves a profile down so its band starts at 6 kHz. It is audible, and only
+  diagnostics uses it, to separate modem faults from hardware that cannot pass high frequencies.
+
+### 5.2 Coding
+
+Applied in this order; every field is sent most significant bit first.
+
+1. **Frame:** 7 bytes, as in section 6.2, including a CRC.
+2. **Convolutional code:** rate 1/2, constraint length 7, generators 171 and 133 (octal, newest bit in
+   the most significant position, 171 output first). Six zero tail bits give 124 coded bits.
+3. **Padding:** zeros up to a whole number of symbols, for `n` bits in total (N: 126; R and W: 124).
+4. **Interleaving:** coded bit `i` goes to position `(37 × i) mod n`.
+5. **Mapping:** each group of 3 bits (N) or 4 bits (R, W) is the tone index in natural binary.
+
+The receiver finds the chirp by matched filter, measures energy at each tone, and runs a
+soft-decision Viterbi decoder. A frame is accepted only if its CRC passes.
+
+### 5.3 Measurements
+
+For every decode attempt the PHY reports the arrival sample, SNR, frequency offset, corrected-bit
+ratio, delay spread, and result (ok, or CRC failure). SNR is tone power over noise in the profile's band.
+
+## 6. Link layer
+
+### 6.1 Slots
+
+Only one phone transmits at a time (TDMA). A phone cannot reliably hear others over its own speaker,
+and fixed turns give a predictable delay with no collisions in a match.
+
+- A **cycle** is a run of slots. The lobby always has 6. A match has one per player on the roster, in
+  ascending player order.
+- A player's ID is their lobby slot (0–5) and never changes during a session. The host is player 0.
+- The host's preamble arrival defines the slot grid. If the host is silent, phones follow the
+  lowest-numbered player they can hear.
+- Every phone transmits in each of its slots, including after losing, so peers can track timing.
+
+**Loopback calibration.** A phone hears its own preamble. The difference between its scheduled and
+heard sample positions is its loopback delay `D`. To be heard at input sample `x`, it plays at output
+sample `x − D`. `D` is measured with three chirps when audio starts and checked on every transmission.
+
+- Transmissions must start within ±4 ms of the grid. A phone that would miss this skips the slot (`L06`).
+- If `D` changes by more than 4 ms, the phone recalibrates before its next transmission (`A08`).
+- Payloads are read as late as possible: no more than 60 ms before playback is scheduled.
+- Receivers search ±10 ms around each expected slot, or continuously when they have no grid.
+
+### 6.2 Frame format
+
+| Bits | Field | Meaning |
+|---|---|---|
+| 3 | `type` | See below |
+| 3 | `sender` | Player ID 0–5 |
+| 2 | `cycle` | Cycle number mod 4 |
+| 32 | `body` | Depends on type |
+| 16 | `crc` | CRC-16, polynomial 0x1021, no reflection, no final XOR, over the first 40 bits |
+
+The CRC's initial value is the session ID, so frames from another group fail the check without
+spending airtime on an address. `BEACON` uses 0xFFFF so that anyone can read it. Session ID 0xFFFF is
+not allowed.
+
+| Type | Name | Body (bits) |
+|---|---|---|
+| 0 | `BEACON` | session ID 16, roster mask 6, game ID 4, protocol version 4, joinable 1, reserved 1 |
+| 1 | `JOIN` | nonce 16, protocol version 4, reserved 12 |
+| 2 | `GRANT` | nonce 16, assigned slot 3, result 3, roster mask 6, reserved 4 |
+| 3 | `MEMBER` | ready 1, armed 1, match number 8, heard mask 6, reported player 3, SNR of that player 4, last result 3, reserved 6 |
+| 4 | `START` | match number 8, countdown 4, roster mask 6, game ID 4, options 8, reserved 2 |
+| 5 | `GAME` | phase 2, heard mask 6, game state 24 |
+| 6 | `LEAVE` | reason 4, reserved 28 |
+| 7 | `DIAG` | sequence 12, heard mask 6, test pattern 14 |
+
+- Mask bit `i` (least significant is 0) means player `i`. A heard mask lists players decoded in the last cycle.
+- `GRANT` result: 0 accepted, 1 full, 2 version mismatch, 3 match in progress.
+- `MEMBER` reports each other rostered player in turn, one per cycle. SNR is in 2 dB steps, 0–14, and 15
+  means not heard.
+- `MEMBER` last result: winning player 0–5, 6 draw, 7 none. Disagreement raises `G02`.
+- `GAME` phase: 0 playing, 1 lost, 2 left, 3 reserved.
+- Reserved bits are sent as 0 and ignored on receipt.
+- Any change to a frame, profile, or existing game's 24-bit state requires a new protocol version.
+
+### 6.3 Reliability
+
+There are no acknowledgements or retransmissions. **Frames carry current totals, not events**, so the
+next frame repairs a lost one. Every body must follow this rule: receiving it twice, or missing any
+number of earlier frames, must lead to the same state.
+
+### 6.4 Latency
+
+`latency = wait for own slot + airtime + audio pipeline`. This table assumes a 100 ms pipeline †.
+Worst case means the action just missed its slot. Each lost frame adds one cycle.
+
+| Players | N mean / worst (ms) | R mean / worst (ms) | W mean / worst (ms) |
+|---|---|---|---|
+| 2 | 500 / 711 | 660 / 951 | 495 / 703 |
+| 3 | 605 / 921 | 805 / 1241 | 599 / 911 |
+| 4 | 711 / 1132 | 951 / 1532 | 703 / 1119 |
+| 6 | 921 / 1553 | 1241 / 2113 | 911 / 1535 |
+
+Games must stay fair and readable with a 2 s delay.
+
+## 7. Session layer
+
+```
+IDLE ─ host ─► LOBBY ─ all ready ─► ARMING ─ all armed ─► COUNTDOWN ─► MATCH ─► RESULT ─► LOBBY
+     └ join ─► JOINING ─ granted ─► LOBBY
+```
+
+- **Host:** listens for 2 s. If it hears another session it offers to join that instead (`L01`).
+  Otherwise it picks a random session ID and sends `BEACON` in slot 0.
+- **Join:** after a `BEACON`, sends `JOIN` with a random nonce in a random free slot each cycle until a
+  `GRANT` echoes the nonce. It gives up after 12 cycles (`L02`).
+- **Host slot use in the lobby:** `GRANT` when one is pending, otherwise `BEACON`, with a `BEACON` at
+  least every second cycle.
+- **Session code:** every phone shows four characters derived from the session ID, so players can
+  confirm they are together.
+- **Arming:** the host sends `START` with countdown 15 until every member reports `armed` for that
+  match number. After 8 cycles it returns to the lobby and names the missing player.
+- **Countdown:** the host sends `START` with countdown 4, 3, 2, 1, once per lobby cycle. The match
+  layout and clock begin one lobby cycle after countdown 1. Hearing any one of these is enough.
+- **Late start:** a player who missed them all starts from the first `GAME` frame heard (`G01`).
+- **Match clock:** counted in samples from match start on the slot grid. All phones share it.
+- **Peer loss:** a player unheard for 8 cycles is lost (`L03`). If heard again before the result
+  settles, they return.
+- **Result:** the last player still playing wins. If all have lost, the latest loss time wins, and
+  equal times draw. A result is final after 3 cycles with no change.
+- **Return:** the host's `BEACON` moves everyone back to the lobby layout. If the host is gone, the
+  session ends.
+
+**Seed.** `seed = mix32(sessionId × 65536 + matchNumber)`, where `mix32` is the MurmurHash3 32-bit
+finalizer. Each use of randomness takes a separate stream, `mulberry32(mix32(seed XOR streamId))`.
+Game rules must not use `Math.random`.
+
+## 8. Game interface
+
+```js
+export default {
+  id: 1,                       // 4-bit game ID, never reused
+  name: "…",
+  minPlayers: 1, maxPlayers: 6,
+  create({ seed, self, roster, options }) {},  // → state
+  step(state, inputs) {},                      // one tick, 60 per second
+  readNet(state) {},                           // → 24-bit integer, current totals
+  applyNet(state, sender, phase, bits) {},     // idempotent
+  status(state) {},                            // → { phase, lostAtTick }
+  render(state, view) {},                      // draws; must not change state
+}
+```
+
+- `step` is deterministic: the same seed, inputs and `applyNet` calls at the same ticks give the same state.
+- The game host owns the fixed-step loop, touch input, sound, and all calls to the session.
+- When `phase` is lost, the 24 bits are defined for every game: 8 game-specific bits, then the loss
+  time (16 bits, in 0.1 s on the match clock).
+- Hazards must be visible for at least 0.5 s before they take effect.
+- Hazards go to all opponents, so phones never need to agree on a target.
+
+### 8.1 Game 1: falling blocks
+
+Name: **Quads**. It uses familiar falling-block gameplay: the seven
+one-sided four-cell pieces, a 10×20 board, a next-piece preview and a hold slot. Piece shapes and board
+size are data, not code. Presentation follows section 8.3.
+
+- Same piece order for everyone, dealt from shuffled bags on stream 1.
+- Clearing 1, 2, 3 or 4 rows creates 0, 1, 2 or 4 attack units.
+- Attack first cancels the player's own pending junk, one for one. The rest is added to their running
+  attack total.
+- Each receiver divides incoming attack by (roster size − 1), carrying the remainder, and queues that
+  many junk rows. Total pressure therefore stays similar at any player count.
+- Queued junk enters when a piece locks, at most 8 rows at a time. The gap column comes from stream
+  `16 + sender`, indexed by that sender's junk row number.
+- Blocks that cannot enter the board end the player's game.
+
+| Phase | 24-bit state |
+|---|---|
+| Playing | attack total mod 256 (8), stack height (5), rows cleared mod 256 (8), pending junk, capped at 7 (3) |
+| Lost | attack total mod 256 (8), loss time (16) |
+
+The receiver applies `(new − previous) mod 256`. It ignores an increase above 40 in one update as
+implausible, and the next frame corrects it.
+
+### 8.2 Mobile play
+
+- Phones: portrait, one-handed, with targets of at least 48 CSS pixels and no browser gestures during play.
+- Drag to move, tap to rotate, swipe down to drop, swipe up to hold. On-screen buttons are optional.
+- Tablets and laptops: the same layout, scaled and centred. Arrow keys, space and shift also work.
+- 60 frames per second on mid-range phones. Drawing must never delay the modem worker.
+- Colour is never the only way to tell things apart.
+
+### 8.3 Visual and sound style
+
+This applies to every game and page.
+
+**Original work only.** The site must not use another game's name, logo, artwork, music, sound effects,
+characters or piece colours. Pages must not describe a game by naming a commercial one.
+
+**Visual**
+
+- Flat geometry only: straight edges, circles and one corner radius. No bevels, gloss, gradients,
+  textures or shadows.
+- Art is drawn in code on canvas or as inline SVG. There are no image assets, except app icons
+  generated by a script, and no web fonts; text uses the system font.
+- One neutral background, one ink colour and at most four accent colours, all defined once in `src/ui/`.
+  Light and dark themes are both supported.
+- Each piece is drawn as **one solid outline**, not as four separate squares. Cells remember their piece,
+  so a piece cut by a cleared row is redrawn as the shape that remains.
+- Pieces differ by accent plus a simple mark (dot, bar, ring or none), so colour is never the only cue.
+- Junk rows are ink outlines with no fill.
+- Motion is short and functional, and respects the reduced-motion setting.
+
+**Sound**
+
+- Effects are short tones generated in code. There are no audio files and no background music.
+- Sound follows the 12 kHz limit in section 4 and can be turned off. The game must be fully playable without it.
+
+## 9. Diagnostics
+
+`diag.html` uses the same modules as the game, never separate copies.
+
+| Test | Phones | Purpose |
+|---|---|---|
+| 1 `ENV` | 1 | Browser features and actual audio settings |
+| 2 `LOOP` | 1 | Tone sweep heard by the same phone, noise floor, loopback delay; run per audio path |
+| 3 `LINK` | 2 | 64 `DIAG` frames one way: loss, SNR, echo |
+| 4 `NET` | 2–6 | Full slot schedule for 60 s: loss per peer, timing, latency |
+
+`LOOP` and `LINK` start at −24 dB and rise in 6 dB steps, stopping at the first level that passes or at 0 dB.
+The report gives the last level used. `LOOP` passes when every tone from 17.5 to 19.5 kHz reaches 12 dB;
+`LINK` passes when fewer than 5% of frames are lost.
+
+`LOOP` measures its delay with three audible chirps in test band T, so it still gives a delay on hardware
+that cannot pass high frequencies. If the chirps are not heard, the delay and SNR fields
+are "not measured"; noise floor and clipping are still reported.
+
+It also shows a live spectrum, a slot timeline and an event log, and can export 10 s of raw audio as WAV.
+
+### 9.1 Report codes
+
+A report looks like `2A05-HGFE-…`. It contains, in order:
+
+1. Test number (1 character).
+2. Report format version (1 character, starting at `A`).
+3. Fields, each exactly one character unless stated.
+4. Check (2 characters): CRC-10, polynomial 0x233, initial value 0, over all earlier 5-bit values.
+
+Characters are Crockford base 32 (`0–9`, `A–Z` without `I L O U`), values 0–31, grouped in fours.
+Numbers are divided by the listed step, rounded (SNR always down, so a code never overstates a signal) and limited to 0–30, and `Z` (31) means not measured.
+A value of 0 or 30 therefore means "this or beyond". Two-character fields are plain integers, high
+character first, limited to 0–1022, and `ZZ` means not measured. Feature fields are bit masks, so there
+`Z` means that all five features are present, and an unmeasured feature is sent as absent.
+
+| Test | Fields in order |
+|---|---|
+| `ENV` | OS; browser engine; browser major version (2 characters); features A; features B; context rate; microphone rate; base latency (10 ms); output latency (10 ms) |
+| `LOOP` | audio path; transmit level (−3 dB); SNR at 15, 16, 17, 17.5, 18, 18.5, 19, 19.5 and 20 kHz (3 dB each); loopback delay (20 ms); delay variation (1 ms); noise floor (−4 dBFS); clipped samples (0 none, 1 some) |
+| `LINK` | profile; audio path; transmit level (−3 dB); frames lost of 64 (2 characters); raw bit errors (1%); median SNR (2 dB); 10th-percentile SNR (2 dB); delay spread (2 ms); size of the frequency offset, without its sign (5 Hz) |
+| `NET` | profile; own slot; players; loss from each of slots 0–5 (4%); worst transmit timing error (1 ms); latency median and 95th percentile (100 ms each); recalibrations; underruns |
+
+| Enumerated field | Values |
+|---|---|
+| OS | 0 other, 1 iOS or iPadOS, 2 Android, 3 desktop |
+| Browser engine | 0 other, 1 WebKit, 2 Chromium, 3 Gecko |
+| Features A (bits 0–4) | HTTPS, microphone API, worklet, offline cache active, audio session API |
+| Features B (bits 0–4) | `setSinkId`, wake lock, installed app, echo cancellation reported off, noise suppression reported off |
+| Rates | 0 other, 1 = 48 000, 2 = 44 100, 3 = 16 000, 4 = 24 000, 5 = 96 000 |
+| Profile | 0 N, 1 R, 2 W; add 8 for test band T |
+
+### 9.2 Event codes
+
+`P01` is raised when the noise floor is above −60 dBFS † and `LOOP` does not pass. `A07` and `P03` are
+raised by `LOOP` only after the 0 dB level has failed.
+
+Codes are stable: a retired code is never reused. The log shows a count, such as `A07x3`.
+
+| Code | Meaning | Code | Meaning |
+|---|---|---|---|
+| `S01` | Not HTTPS | `P01` | Strong noise in the modem band |
+| `S02` | No microphone API | `P02` | Preambles heard, but frames fail |
+| `S03` | No audio worklet | `P03` | Weak signal |
+| `S04` | Offline cache incomplete | `P04` | Frames from another session |
+| `S05` | Protocol version mismatch | `P05` | Echo longer than the guard |
+| `A01` | Microphone permission denied | `L01` | Another session is active nearby |
+| `A02` | No microphone found | `L02` | Join timed out |
+| `A03` | Sample rate is not 48 kHz | `L03` | Player lost |
+| `A04` | Audio processing could not be turned off | `L04` | Two phones used one slot |
+| `A05` | Audio interrupted or suspended | `L05` | Slot grid lost |
+| `A06` | Microphone is silent | `L06` | Transmission skipped: too late |
+| `A07` | Own transmission not heard | `L07` | Join refused |
+| `A08` | Loopback delay changed | `G01` | Match started late |
+| `A09` | Microphone clipping | `G02` | Phones reported different results |
+| `A10` | Audio underrun | | |

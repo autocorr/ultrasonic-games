@@ -1,0 +1,494 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Runs the diagnostics tests: order, level search, interruptions, and what each result means.
+// No DOM use. Everything the browser provides is passed in, so it runs in Node.
+
+import { AudioError } from '../audio/engine.js';
+import { analyzeLoop, makeLoopStimulus } from './loop-signal.js';
+import { encodeReport } from './report.js';
+
+/** Transmit levels tried in turn, dB below the 0.7 peak (architecture section 9). */
+export const SEARCH_LEVELS = Object.freeze([-24, -18, -12, -6, 0]);
+/** Every level the app can use (section 4.1), quietest first. */
+export const ALL_LEVELS = Object.freeze(Array.from({ length: 11 }, (_, i) => 3 * i - 30 || 0));
+/** Gate 1: every tone in the modem band must reach this. */
+export const PASS_SNR_DB = 12;
+
+const TONES_KHZ = [15, 16, 17, 17.5, 18, 18.5, 19, 19.5, 20];
+const BAND = TONES_KHZ.map((khz, index) => ({ khz, index })).filter(({ khz }) => khz >= 17.5 && khz <= 19.5);
+/** Provisional: about 15 dB above what a phone microphone makes by itself in this band. */
+const STRONG_NOISE_DBFS = -60;
+const DELAY_CHANGE_MS = 4; // section 6.1
+/** Failures that no other audio path can avoid. */
+const FATAL = ['S01', 'S02', 'S03', 'A01', 'A02'];
+
+/** The user stopped the run. Not a fault, so it has no event code. */
+export class Stopped extends Error {
+  constructor() {
+    super('stopped by the user');
+    this.name = 'Stopped';
+  }
+}
+
+// ---- Level search and its meaning -------------------------------------------
+
+/** Whether a LOOP measurement meets Gate 1. */
+export const loopPasses = (result) =>
+  result.heard && BAND.every(({ index }) => result.snrDb[index] !== null && result.snrDb[index] >= PASS_SNR_DB);
+
+/**
+ * Tries levels in order until one passes, the microphone clips, or none is left.
+ * @param {(levelDb: number, index: number) => Promise<object>} measure gives an analyzeLoop result
+ * @param {readonly number[]} [levels]
+ * @returns {Promise<{levelDb: number, result: object, reason: 'pass'|'clipped'|'last',
+ *   runs: {levelDb: number, result: object}[]}>} the last level tried; rejects if `measure` does
+ */
+export async function searchLevel(measure, levels = SEARCH_LEVELS) {
+  const runs = [];
+  for (let i = 0; i < levels.length; i++) {
+    const levelDb = levels[i];
+    const result = await measure(levelDb, i);
+    runs.push({ levelDb, result });
+    const reason = loopPasses(result) ? 'pass' : result.clipped ? 'clipped' : i === levels.length - 1 ? 'last' : null;
+    if (reason) return { levelDb, result, reason, runs };
+  }
+  throw new RangeError('no transmit level to try');
+}
+
+/**
+ * Events that a finished search justifies. Not hearing a quiet transmission is not a fault.
+ * Clipping (A09) and a silent microphone (A06) are missing here because the audio engine reports them.
+ */
+export function loopEvents({ levelDb, result, reason, runs }) {
+  const events = [];
+  const add = (code, detail) => events.push({ code, detail });
+  if (reason === 'last' && levelDb === 0) {
+    const weak = BAND.filter(({ index }) => result.snrDb[index] !== null && result.snrDb[index] < PASS_SNR_DB);
+    if (!result.heard) add('A07', 'chirps not heard at 0 dB');
+    else if (weak.length) add('P03', `weak at 0 dB: ${weak.map((t) => t.khz).join(', ')} kHz`);
+  }
+  if (reason !== 'pass' && result.noiseFloorDbfs !== null && result.noiseFloorDbfs > STRONG_NOISE_DBFS) {
+    add('P01', `noise ${Math.round(result.noiseFloorDbfs)} dBFS in 17.5–19.5 kHz`);
+  }
+  const delays = runs.filter((r) => r.result.heard).map((r) => r.result.delayMs);
+  const spread = Math.max(0, ...runs.map((r) => r.result.delayVarMs ?? 0),
+    delays.length ? Math.max(...delays) - Math.min(...delays) : 0);
+  if (spread > DELAY_CHANGE_MS) add('A08', `delay varied by ${Math.round(spread)} ms`);
+  return events;
+}
+
+/** "−18 dB", with a true minus sign. */
+export const formatLevel = (db) => `${db < 0 ? '\u2212' : ''}${Math.abs(db)} dB`;
+// Rounded down, so that a tone just under the threshold does not read as if it had passed.
+const formatSnr = (snr) => (snr === null ? 'not measured' : snr <= 0 ? '0 dB or below' : `${Math.floor(snr)} dB`);
+
+/**
+ * What a LOOP search found, in words.
+ * @returns {{verdict: 'ok'|'warn'|'bad', headline: string, reading: string, advice: string,
+ *   tones: {khz: number, snr: string, inBand: boolean, ok: boolean}[]}}
+ */
+export function describeLoop({ levelDb, result, reason }) {
+  const level = formatLevel(levelDb);
+  const tones = TONES_KHZ.map((khz, i) => ({
+    khz,
+    snr: formatSnr(result.snrDb[i]),
+    inBand: khz >= 17.5 && khz <= 19.5,
+    ok: result.snrDb[i] !== null && result.snrDb[i] >= PASS_SNR_DB,
+  }));
+  if (!result.heard) {
+    return {
+      verdict: 'bad',
+      headline: 'Not heard',
+      reading: `This device did not hear its own chirps at ${level}.`,
+      advice: reason === 'clipped' ? 'The microphone is overloaded: find a quieter place, or lower the media volume.'
+        : levelDb < 0 ? 'Try a higher level.'
+          : 'Check that media sound is not muted, raise the media volume one step, and run again.',
+      tones,
+    };
+  }
+  const reached = tones.filter((t) => t.inBand && t.ok);
+  const missed = tones.filter((t) => t.inBand && !t.ok);
+  const delay = `Delay ${Math.round(result.delayMs)} ms, ${result.delayVarMs > DELAY_CHANGE_MS
+    ? `varying by ${Math.round(result.delayVarMs)} ms` : 'steady'}.`;
+  if (BAND.every(({ index }) => result.snrDb[index] === null)) {
+    return {
+      verdict: 'warn',
+      headline: `Levels not measured at ${level}`,
+      reading: `Chirps heard, but the microphone gives pure silence between sounds, so there is no noise to compare with. ${delay}`,
+      advice: 'Try another audio path or browser.',
+      tones,
+    };
+  }
+  const pass = reason === 'pass';
+  const reading = pass ? `17.5–19.5 kHz all reached ${PASS_SNR_DB} dB. ${delay}`
+    : `${reached.length ? `Reached ${PASS_SNR_DB} dB: ${reached.map((t) => t.khz).join(', ')} kHz`
+      : `No tone from 17.5 to 19.5 kHz reached ${PASS_SNR_DB} dB`}. ` +
+      `Too weak: ${missed.map((t) => `${t.khz} (${t.snr})`).join(', ')}. ${delay}`;
+  return {
+    verdict: pass ? 'ok' : 'warn',
+    headline: pass ? `Pass at ${level}` : `Below target at ${level}`,
+    reading,
+    advice: pass ? ''
+      : reason === 'clipped' ? 'Stopped because the microphone clipped: find a quieter place, or lower the media volume.'
+        : levelDb < 0 ? 'Try a higher level.'
+          : 'Raise the media volume one step and run again.',
+    tones,
+  };
+}
+
+const NAMES = {
+  ios: 'iOS or iPadOS', android: 'Android', desktop: 'a computer',
+  webkit: 'WebKit', chromium: 'Chromium', gecko: 'Firefox',
+};
+
+/** What ENV found, in words. `opened` is false if there was no audio session to inspect. */
+export function describeEnv(values, opened = true) {
+  const browser = `${NAMES[values.engine] ?? 'Unknown browser'}${values.version === null ? '' : ` ${values.version}`} ` +
+    `on ${NAMES[values.os] ?? 'an unknown system'}`;
+  if (!opened) {
+    return {
+      verdict: 'bad', headline: 'Audio did not open',
+      reading: `${browser}. The audio settings could not be read.`, advice: '',
+    };
+  }
+  const state = (name, off) => `${name} ${off === null ? 'not reported' : off ? 'off' : 'still on'}`;
+  const good = values.contextRate === 48000 && values.ecOff === true && values.nsOff === true;
+  return {
+    verdict: good ? 'ok' : 'warn',
+    headline: good ? 'Audio is set up as wanted' : 'Audio settings differ',
+    reading: `${browser}, ${values.contextRate / 1000} kHz, ${state('echo cancellation', values.ecOff)}, ` +
+      `${state('noise suppression', values.nsOff)}.`,
+    advice: '',
+  };
+}
+
+// ---- Measuring ----------------------------------------------------------------
+
+/** Collects samples [from, from + length) by their counter, whatever is missing staying zero. */
+function captureRange(session, from, length, onProgress) {
+  const samples = new Float32Array(length);
+  let stop;
+  const done = new Promise((resolve) => {
+    stop = session.onCapture((block) => {
+      const skip = Math.max(0, from - block.start);
+      const at = block.start + skip - from;
+      if (skip < block.samples.length && at < length) {
+        samples.set(block.samples.subarray(skip, skip + Math.min(block.samples.length - skip, length - at)), at);
+      }
+      const have = block.start + block.samples.length - from;
+      onProgress?.(Math.min(1, Math.max(0, have / length)));
+      if (have >= length) {
+        stop();
+        resolve(samples);
+      }
+    });
+  });
+  return { done, stop: () => stop() };
+}
+
+/** One LOOP measurement at one level, in an open session. */
+async function measureLoop(session, guard, levelDb, onProgress) {
+  const { samples, layout } = makeLoopStimulus(session.sampleRate, levelDb);
+  // now() lags the hardware a little, so allow for more than that; try again if the page was slow.
+  for (const lead of [0.15, 0.5, 1.5]) {
+    const playStart = session.now() + Math.round(lead * session.sampleRate);
+    const capture = captureRange(session, playStart, layout.length, onProgress);
+    try {
+      const { late } = await guard.race(session.play(samples, playStart));
+      if (late) continue;
+      const heard = await guard.race(capture.done);
+      return analyzeLoop({ samples: heard, start: playStart, playStart, layout, sampleRate: session.sampleRate });
+    } finally {
+      capture.stop();
+    }
+  }
+  throw new AudioError('A10', 'the device was too busy to start playback on time');
+}
+
+/** Turns a stop, an interruption, or audio that ceases to flow into a rejection of whatever is awaited. */
+class Guard {
+  constructor(session, stallMs) {
+    this.failed = new Promise((_, reject) => { this.fail = reject; });
+    this.failed.catch(() => {});
+    let last = Date.now();
+    this.unsubscribe = session.onCapture(() => { last = Date.now(); });
+    this.timer = setInterval(() => {
+      if (Date.now() - last > stallMs) this.fail(new AudioError('A05', 'the microphone stopped delivering audio'));
+    }, Math.min(500, stallMs));
+  }
+
+  race(promise) {
+    return Promise.race([this.failed, promise]);
+  }
+
+  end() {
+    clearInterval(this.timer);
+    this.unsubscribe();
+  }
+}
+
+// ---- Runner ---------------------------------------------------------------------
+
+/**
+ * Runs one job at a time. Each public run method must be called directly from a user tap: iOS opens
+ * audio only then. They return false, doing nothing, while another job is running, and never reject.
+ */
+export class TestRunner {
+  #job = null; // { stopped, guard, dropTap }
+
+  /**
+   * @param {object} deps
+   * @param {typeof import('../audio/engine.js').openAudio} deps.openAudio
+   * @param {import('./events.js').EventLog} deps.log
+   * @param {(session: object|null) => Promise<object>} deps.collect gives the ENV values
+   * @param {() => Promise<{release: () => any}>} [deps.keepAwake]
+   * @param {() => boolean} [deps.isHidden]
+   * @param {(message: string|null, action?: () => void) => void} [deps.askTap] shows a button whose tap
+   *   calls `action` directly; null removes it
+   * @param {(result: object) => void} deps.onResult
+   * @param {(state: {message: string, fraction: number}|null) => void} [deps.onProgress] null when finished
+   * @param {(samples: Float32Array, sampleRate: number) => void} [deps.onAudio] every captured block
+   * @param {number} [deps.stallMs]
+   */
+  constructor({
+    openAudio, log, collect, keepAwake = async () => ({ release() {} }), isHidden = () => false,
+    askTap = null, onResult, onProgress = () => {}, onAudio = null, stallMs = 3000,
+  }) {
+    Object.assign(this, { openAudio, log, collect, keepAwake, isHidden, askTap, onResult, onProgress, onAudio, stallMs });
+  }
+
+  get busy() {
+    return this.#job !== null;
+  }
+
+  /** Ends the current job. It is over once `busy` is false. */
+  stop() {
+    const job = this.#job;
+    if (!job) return;
+    job.stopped = true;
+    job.guard?.fail(new Stopped());
+    job.dropTap?.(new Stopped());
+  }
+
+  /** Call when the page is hidden: the system stops audio then, so nothing measured would be true. */
+  interrupt(detail) {
+    const guard = this.#job?.guard;
+    if (guard) guard.fail(new AudioError('A05', detail));
+  }
+
+  /** ENV alone. */
+  runEnv() {
+    return this.#run((job) => this.#visit(job, { path: 0, env: true, levels: null }));
+  }
+
+  /**
+   * LOOP on one path.
+   * @param {number} path
+   * @param {number|null} [levelDb] one fixed level, or null to search
+   */
+  runLoop(path, levelDb = null) {
+    const levels = levelDb === null ? SEARCH_LEVELS : [levelDb];
+    return this.#run((job) => this.#visit(job, { path, env: false, levels }));
+  }
+
+  /** ENV, then LOOP with a level search on each path in turn. */
+  runAll(paths) {
+    return this.#run(async (job) => {
+      for (const [index, path] of paths.entries()) {
+        const fatal = await this.#visit(job, {
+          path, env: index === 0, levels: SEARCH_LEVELS, where: `Path ${path} (${index + 1} of ${paths.length})`,
+        });
+        if (fatal) return;
+      }
+    });
+  }
+
+  /**
+   * Keeps the microphone open, feeding onAudio, until stopped.
+   * @param {number} path
+   */
+  listen(path) {
+    return this.#run((job) => this.#reportFailure('LISTEN', path, () =>
+      this.#withSession(job, path, async (_session, guard) => {
+        this.onProgress({ message: 'Listening', fraction: 0 });
+        await guard.failed;
+      })));
+  }
+
+  /**
+   * Records raw audio and hands it over; nothing is stored here.
+   * @param {number} path
+   * @param {(samples: Float32Array, sampleRate: number) => void} onRecording
+   * @param {number} [seconds]
+   */
+  record(path, onRecording, seconds = 10) {
+    return this.#run((job) => this.#reportFailure('RECORD', path, () =>
+      this.#withSession(job, path, async (session, guard) => {
+        const capture = captureRange(session, session.now(), Math.round(seconds * session.sampleRate),
+          (fraction) => this.onProgress({ message: `Recording ${seconds} s`, fraction }));
+        try {
+          onRecording(await guard.race(capture.done), session.sampleRate);
+        } finally {
+          capture.stop();
+        }
+      })));
+  }
+
+  /** Runs `body` synchronously up to its first await, so that it is still inside the tap. */
+  async #run(body) {
+    if (this.#job) return false;
+    const job = { stopped: false, guard: null, dropTap: null };
+    this.#job = job;
+    let awake;
+    try {
+      const work = body(job);
+      awake = this.keepAwake().catch(() => null);
+      await work;
+    } catch (error) {
+      if (!(error instanceof Stopped)) {
+        this.onResult({ test: 'ERROR', path: null, code: null, event: null, verdict: 'bad',
+          headline: 'Unexpected error', reading: String(error?.message ?? error), advice: 'Reload the page and try again.' });
+      }
+    } finally {
+      awake?.then((lock) => lock?.release());
+      this.#job = null;
+      this.onProgress(null);
+    }
+    return true;
+  }
+
+  #logError(error) {
+    if (!error.logged) this.log.add(error.code, error.detail);
+  }
+
+  /** Opens a path, asking for another tap if the browser wants one. */
+  async #open(job, path) {
+    const onEvent = ({ code, detail }) => {
+      this.log.add(code, detail);
+      // Audio was cut: whatever is being measured is no longer true.
+      if (code === 'A05') job.guard?.fail(Object.assign(new AudioError('A05', detail), { logged: true }));
+    };
+    const open = () => {
+      this.onProgress({ message: 'Opening audio. Allow the microphone if asked.', fraction: 0 });
+      return this.openAudio({ path, onEvent });
+    };
+    try {
+      return await open();
+    } catch (error) {
+      if (!error?.needsTap || !this.askTap || job.stopped) throw error;
+    }
+    return this.#afterTap(job, 'The browser needs another tap to start sound.', open);
+  }
+
+  /** Waits for a tap, then calls `action` inside it. */
+  async #afterTap(job, message, action) {
+    if (job.stopped) throw new Stopped();
+    try {
+      return await new Promise((resolve, reject) => {
+        job.dropTap = reject;
+        this.askTap(message, () => resolve(action()));
+      });
+    } finally {
+      job.dropTap = null;
+      this.askTap(null);
+    }
+  }
+
+  async #withSession(job, path, body, opened = null) {
+    const session = await (opened ?? this.#open(job, path));
+    const guard = new Guard(session, this.stallMs);
+    const unsubscribe = this.onAudio && session.onCapture(({ samples }) => this.onAudio(samples, session.sampleRate));
+    job.guard = guard;
+    try {
+      if (job.stopped) throw new Stopped();
+      if (this.isHidden()) throw new AudioError('A05', 'the page was hidden');
+      return await body(session, guard);
+    } finally {
+      job.guard = null;
+      guard.end();
+      unsubscribe?.();
+      await session.close();
+    }
+  }
+
+  /** ENV and/or LOOP on one path in one session. Returns true if other paths cannot work either. */
+  async #visit(job, { path, env, levels, where = `Path ${path}` }) {
+    let envPending = env;
+    const body = async (session, guard) => {
+      if (envPending) {
+        await this.#env(session, guard);
+        envPending = false;
+      }
+      if (levels) await this.#loop(session, guard, path, levels, where);
+    };
+    const fail = async (error) => {
+      if (!(error instanceof AudioError)) throw error;
+      this.#logError(error);
+      const failure = { event: error.code, verdict: 'bad' };
+      if (envPending) {
+        // Still worth a code: it says what the browser offers.
+        const values = await this.collect(null);
+        this.onResult({ test: 'ENV', path: null, code: encodeReport('ENV', values), ...describeEnv(values, false), ...failure });
+      }
+      if (levels) {
+        this.onResult({ test: 'LOOP', path, code: null, headline: 'Did not finish', reading: error.detail, advice: '', ...failure });
+      }
+      return FATAL.includes(error.code);
+    };
+
+    try {
+      await this.#withSession(job, path, body);
+      return false;
+    } catch (error) {
+      if (!(error instanceof AudioError) || error.code !== 'A05' || error.needsTap || !this.askTap) return fail(error);
+      this.#logError(error);
+    }
+    // Interrupted, for example by a call or the screen locking: one more try when the user is back.
+    try {
+      const session = await this.#afterTap(job, 'The test was interrupted (A05). Keep this page open and the screen on.',
+        () => this.#open(job, path));
+      await this.#withSession(job, path, body, session);
+      return false;
+    } catch (error) {
+      return fail(error);
+    }
+  }
+
+  async #env(session, guard) {
+    // Over a second of audio, so that a silent microphone shows (A06) and latencies are known.
+    const settle = captureRange(session, session.now(), Math.round(1.3 * session.sampleRate),
+      (fraction) => this.onProgress({ message: 'ENV: reading audio settings', fraction }));
+    try {
+      await guard.race(settle.done);
+    } finally {
+      settle.stop();
+    }
+    const values = await guard.race(this.collect(session));
+    this.onResult({ test: 'ENV', path: null, code: encodeReport('ENV', values), event: null, ...describeEnv(values) });
+  }
+
+  async #loop(session, guard, path, levels, where) {
+    const search = await searchLevel((levelDb, i) => {
+      const step = levels.length > 1 ? `, level ${i + 1} of up to ${levels.length}` : '';
+      return measureLoop(session, guard, levelDb, (fraction) =>
+        this.onProgress({ message: `LOOP: ${where}, ${formatLevel(levelDb)}${step}`, fraction }));
+    }, levels);
+    for (const { code, detail } of loopEvents(search)) this.log.add(code, detail);
+    const { result, levelDb } = search;
+    const code = encodeReport('LOOP', {
+      path, levelDb, snrDb: result.snrDb, delayMs: result.delayMs, delayVarMs: result.delayVarMs,
+      noiseFloorDbfs: result.noiseFloorDbfs, clipped: result.clipped,
+    });
+    this.onResult({ test: 'LOOP', path, code, event: null, ...describeLoop(search) });
+  }
+
+  async #reportFailure(test, path, body) {
+    try {
+      await body();
+    } catch (error) {
+      if (!(error instanceof AudioError)) throw error;
+      this.#logError(error);
+      this.onResult({ test, path, code: null, event: error.code, verdict: 'bad', headline: 'Audio failed',
+        reading: error.detail, advice: '' });
+    }
+  }
+}

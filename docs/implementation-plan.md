@@ -1,0 +1,239 @@
+# Implementation plan and worklog
+
+How and in what order we build what [architecture.md](architecture.md) specifies, plus a record of what
+we did. If work here shows the contract is wrong, change the architecture first and log why.
+
+## Status
+
+| Milestone | State | Blocked on |
+|---|---|---|
+| Design documents | Revised 2026-12-23 with the decisions below | |
+| M0 Scaffold | Built; not yet published | Airplane-mode check on a phone |
+| M1 Audio probe | Built; tested only in Node and headless Firefox | Gate 1 on real phones |
+| M2 Physical layer | Not started | Gate 1 |
+| M3 Link and session | Not started | Gate 2 |
+| M4 Falling blocks, solo | Not started | M0 |
+| M5 Versus | Not started | M3, M4 |
+| M6 Hardening | Not started | M5 |
+| M7 More games | Not started | M6 |
+
+## Decisions
+
+| # | Decision | Date |
+|---|---|---|
+| D1 | Standard falling-block gameplay, with original name, art and sound in a minimal geometric style | 2026-12-23 |
+| D2 | License is GPLv3 or later | 2026-12-23 |
+| D3 | Public GitHub repository named `ultrasonic-games` | 2026-12-23 |
+| D4 | Test devices are as listed below | 2026-12-23 |
+| D5 | Game 1 is named *Quads*. The name is deliberately generic and need not be unique | 2026-12-23 |
+| D6 | All devices use built-in microphones and speakers; external audio is out of scope | 2026-12-23 |
+| D7 | Personal, non-commercial project for friends; no work aimed at scale or a wide range of devices | 2026-12-23 |
+| D8 | Use the lowest transmit level that gives a reliable link; ask for moderate, not maximum, media volume | 2026-12-23 |
+
+### Test devices
+
+| ID | Device | Browser | Used for |
+|---|---|---|---|
+| T1 | Android phone | Firefox | Main device; every gate |
+| T2 | Older iPhone | Safari | iPhone routing (K1) and band (K2) |
+| T3 | iPad | Safari | Tablet speakers and layout; third player |
+| T4 | Linux laptop | Firefox | Fourth player; independent recordings of what phones emit |
+
+Record exact models and OS versions with the first field results. Also run `ENV` and `LOOP` in Chrome on T1:
+it uses a different microphone preset, so a difference between the browsers tells us which one is at fault.
+
+**Coverage gap:** no device here is a recent iPhone on iOS 27, where K1 was reported. A pass on T2 does not
+clear K1 for newer iPhones. If a friend has one, run `ENV` and `LOOP` on it before relying on it for a game.
+
+Two phrases in the original project notes were interpreted: "highest latency" as lowest latency, and
+"shortest bandwidth" as narrowest frequency band.
+
+## Risks
+
+| # | Risk | Evidence | Response |
+|---|---|---|---|
+| K1 | **iPhones may play through their built-in call speaker (the quiet one above the screen, used for phone calls) instead of the loudspeaker, or crackle, while the microphone is open.** This could stop iPhones from working at all | [WebKit 326286](https://bugs.webkit.org/show_bug.cgi?id=326286), open: on iOS 27, echo cancellation on crackles; off is clean, but several reports say output moves to the call speaker. One reporter still got the loudspeaker | Test first (Gate 1), across all audio paths |
+| K2 | Some phones may filter or attenuate the band | Published iPhone 7/8 measurements show loss above about 19 kHz ([SonicPACT](https://arxiv.org/pdf/2012.04770)). A WebKit low-pass with echo cancellation off was [reported fixed](https://bugs.webkit.org/show_bug.cgi?id=192932) | `LOOP` sweep; lower the band if needed |
+| K3 | Strong echo when phones do not face each other | All profiles fail in the simulated "hard" room | Placement guidance in the lobby; profile R; range limit |
+| K4 | Copyright or trade-dress claim over a close Tetris copy | [Tetris v. Xio](https://docs.justia.com/cases/federal/district-courts/new-jersey/njdce/3:2009cv06115/235418/61) (2012) protected expression such as piece shapes, board dimensions and bright piece style, but not the rules | Decision D1 and architecture section 8.3: original look, and pieces drawn as single outlines. The standard shapes and 10×20 board remain, so some risk does too, accepted for a small non-commercial project (D7); both are data and easy to change. Not legal advice |
+| K5 | Clicks or tones audible, especially to children and pets | Many younger people hear 17–19 kHz | Single tone, smooth ramps, user-visible notice; ask testers |
+| K6 | iOS may delete offline files after about a week without use | Safari storage policy (from memory; confirm in M6) | Ask players to install to the home screen |
+
+On Android, Chromium uses the voice-call microphone preset only when echo cancellation is on
+([source](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/media/audio/android/aaudio_stream_wrapper.cc)),
+so turning it off should help. Firefox chooses between the voice-recognition and camcorder presets instead
+([source](https://github.com/mozilla/cubeb/blob/master/src/cubeb_aaudio.cpp)). Firefox on Android has
+`setSinkId` disabled and limits the audio session API to Nightly builds, so only audio paths 0 and 3 apply
+there. Versions before 148, which has the
+[sample-rate fix](https://bugzilla.mozilla.org/show_bug.cgi?id=1674892) cannot connect a microphone to a
+context running at a different rate.
+None of this has been tested on a device.
+
+## Why a custom modem
+
+From ggwave's source, its fastest ultrasonic mode sends 16 marker frames before and after each message
+(341 ms each) and three bytes per 64 ms. Our 7-byte frame would take about 1.0 s. A fixed-length frame
+in a known slot needs no length field or end marker and takes 0.21 s. We use ggwave (MIT) only as a reference.
+
+## Waveform simulation, 2026-12-23
+
+A throwaway model compared waveforms before we fixed the profiles. **It is not evidence about real phones.**
+
+Model: complex baseband at 6 kHz; direct path plus decaying random echo; the previous slot's echo
+overlapping the frame; white noise; preamble search of ±10 ms. SNR is a full-scale tone's direct-path
+power over noise in 2 kHz, so waveforms are compared at equal peak level. Not modelled: speaker and
+microphone response, automatic gain, clipping, or timing faults.
+
+- *near*: direct path 6 dB above echo, 0.20 s decay
+- *room*: direct path equal to echo, 0.25 s decay
+- *hard*: direct path 5 dB below echo, 0.35 s decay
+
+Frame loss in %, still / hand moving at 0.5 m/s:
+
+| Waveform | Slot | near, 0 dB | room, 3 dB | room, 6 dB | room, 20 dB | hard, 20 dB |
+|---|---|---|---|---|---|---|
+| **N**: 8 tones, 2 kHz | 211 ms | 8.4 / 8.4 | 20.0 / 24.0 | 6.0 / 7.2 | 0.4 / 0.4 | 98.4 / 97.2 |
+| **R**: 16 tones, 2 kHz | 291 ms | 0 / 0 | 0.4 / 1.2 | 0 / 0 | 0 / 0 | 84.8 / 86.4 |
+| **W**: 16 tones, 3 kHz | 208 ms | 0 / 0.4 | 1.2 / 0.8 | 0 / 0 | 0 / 0 | 79.2 / 82.4 |
+| Rejected: 4 tones at once, 1.5 kHz | 213 ms | 100 / 100 | 100 / 100 | 96 / 95 | 34 / 57 | not run |
+
+N, R and W used 250 frames per cell, so 0 means below about 1.2%. The rejected waveform used 100.
+
+Conclusions:
+
+- Sending several tones at once loses peak level and hits an echo floor that more volume does not fix.
+- N is the provisional default because it is fast and narrow. R and W are both more robust: R costs
+  38% more time, and W costs 1 kHz more bandwidth at a lower frequency. Gate 2 decides.
+- Puncturing the code to shorten slots was tried and rejected: 2–26% loss in *room* at 20 dB, depending on
+  the waveform.
+
+## Milestones
+
+### M0 Scaffold
+- [x] `git init`, `LICENSE` (GPLv3 text), `GPL-3.0-or-later` SPDX headers, README, ignore file
+- [x] `site/` shell pages, manifest, service worker, "Ready offline" check
+- [x] `node --test` suite, including a check that the cache list matches the files in `site/`
+- [ ] Create the public `ultrasonic-games` repository and enable Pages
+- [ ] GitHub Actions: test, then deploy `site/` to Pages (branch deploys only support `/` or `/docs`)
+
+**Done when** the deployed site opens on a phone in airplane mode.
+
+### M1 Audio probe
+- [x] Worklet capture and timed playback on one sample counter
+- [x] All four audio paths
+- [x] Report encoder, `tools/decode-report.mjs`, and round-trip tests
+- [x] `ENV` and `LOOP` tests, live spectrum, WAV export
+- [x] `LOOP` level search, from −24 dB upwards
+
+> **Gate 1: can phones make and hear the sound?** Run `ENV` once and `LOOP` on every audio path, on each phone, at about half media volume.
+> - *Pass:* at least 12 dB SNR across 17.5–19.5 kHz on one path per phone, with a stable loopback delay.
+> - *Only lower frequencies work:* move the band down and accept that more people will hear it.
+> - *iPhone call speaker only:* test whether two phones 30 cm apart still link; if so, require close play.
+> - *iPhones fail on every path:* stop and decide between Android only and an audible band.
+
+### M2 Physical layer
+- [ ] CRC, convolutional code, Viterbi decoder and interleaver, with fixed test vectors
+- [ ] Modulator, chirp detector and demodulator for N, R, W and test band T
+- [ ] `tools/sim-link.mjs`: rebuild the simulation around the production code, seeded and parallel
+- [ ] Decoder speed check: under 10% of real time on a phone
+- [ ] `LINK` test with level search
+
+> **Gate 2: which profile?** Run `LINK` both ways for each profile at 0.3, 1 and 2 m, in a quiet and a noisy place.
+> - *Pass:* under 5% loss at 1 m both ways. Choose the narrowest profile that passes, then the fastest.
+> - *Volume:* record the lowest passing level at each distance, and use it to correct the target SNRs.
+
+### M3 Link and session
+- [ ] Slot grid, loopback calibration, transmit scheduling
+- [ ] Transmit level control, tested in the virtual air with near, far and moving stations
+- [ ] Lobby, join, arming, countdown, peer loss, result
+- [ ] Virtual-air test: 2–6 full stations in Node with loss, clock error, delay changes and dropouts
+- [ ] `NET` test and slot timeline
+
+> **Gate 3: does the network hold?** Run `NET` with 2, 3 and 4 phones, then 6 if available.
+> - *Pass:* under 10% loss per peer, and median latency under 1 s with 4 phones.
+
+### M4 Falling blocks, solo
+Can run alongside M1–M3.
+- [ ] Rules engine with deterministic replay tests
+- [ ] Shared style: palette, themes, shapes and generated sound (architecture section 8.3)
+- [ ] Touch and keyboard controls, single-outline piece renderer
+- [ ] Solo play, tuned on phones
+
+### M5 Versus
+- [ ] Attack totals, junk queue, cancelling, opponent summaries
+- [ ] Virtual-air matches with bots: every phone agrees on the result under 20% frame loss
+- [ ] Full lobby-to-rematch flow
+
+> **Gate 4: is it fun?** Ten complete matches with 2 and 4 people, with no stuck session.
+
+### M6 Hardening
+- [ ] Calls, screen lock and volume changes mid-match
+- [ ] Two groups in one room
+- [ ] Airplane-mode match from a cold start on iOS and Android; confirm K6
+- [ ] Accessibility, battery and heat over 30 minutes
+
+### M7 More games
+Candidates that suit delayed hazards: panel swapping, bubble shooting, block launching, fixed shooter.
+Each needs only a game folder and a 24-bit state definition.
+
+## Testing
+
+| What | Where |
+|---|---|
+| Coding, frames, game rules, reports | Node tests on this machine |
+| Modem over simulated echo and noise | Node simulator on this machine |
+| Slots, sessions, whole matches | Node virtual air on this machine |
+| Pages load, no console errors | Headless Firefox on this machine |
+| Real speakers, microphones, routing, rooms | **Phones only**: you run diagnostics and send codes |
+
+Passing tests here never closes a gate. Test files are independent, so Node can run them in parallel.
+
+**Reporting a field test:** send the phone model, OS version, distance, place, and each report code,
+plus any event codes. If a result makes no sense, export a WAV as well.
+
+## Field results
+
+| Date | Phone and OS | Test and conditions | Code | Reading |
+|---|---|---|---|---|
+| | | None yet | | |
+
+## Worklog
+
+Newest first. Each entry records what changed, what was verified and how, and what was learned.
+
+### 2026-12-23: M0 and M1 built
+- Built by three implementers in parallel (site shell, audio, report codes), then an integrator who wrote the
+  diagnostics page and `tools/smoke.mjs`.
+- The smoke test drives headless Firefox. In place of a room, it feeds the page its own output, delayed 150 ms,
+  weakened and with noise added. The level search stopped at −18 dB as expected. **No real speaker or
+  microphone has been used.**
+- Integration fixed iOS start-up and several possible hangs in the audio engine, and a crash on Safari before 15.4.
+- SNR in report codes now rounds down. Ordinary rounding let a failing 10.5 dB read as the 12 dB pass mark.
+- Firefox on the test machine did not report a microphone rate, so expect `Z` in that `ENV` field.
+
+### 2026-12-23: Transmit level control
+- Added automatic level control to the contract. Before this, every phone would have sent at one fixed,
+  loud level. The target SNRs come from the simulation plus about 5 dB of margin and need field data.
+
+### 2026-12-23: Name and audience
+- Named game 1 *Quads*, replacing the proposed *Quoin*.
+- Recorded that this is a personal project for friends, and scaled back the newer-iPhone check to match.
+
+### 2026-12-23: Built-in audio only
+- Recorded the assumption that all devices use built-in microphones and speakers, and dropped headphone
+  handling and testing.
+- Reworded K1. It concerns the iPhone's own call speaker, not an accessory, so it still applies.
+
+### 2026-12-23: Decisions recorded
+- Recorded decisions D1–D5 and the test devices. Added the style rules and the supported-device list.
+- Checked Firefox's source, since Firefox on Android is the main device. Changed the audio start-up rule
+  to try the device's own rate first, which avoids a since-fixed fault in older Firefox versions.
+- Noted that our test devices cannot clear the iOS 27 routing risk.
+
+### 2026-12-23: Design
+- Wrote the architecture and this plan. No site code exists yet.
+- Read ggwave's source for its real timing, WebKit bug reports for iOS audio, and Chromium's source for
+  Android microphone presets.
+- Simulated candidate waveforms. This replaced the first idea, four simultaneous tones, with a single tone.
+- Found that iPhone audio routing (K1) is the largest risk, so real-phone audio tests come before the modem.
+- This machine has Node 26 and Firefox but no microphone test setup, so nothing acoustic was tested.

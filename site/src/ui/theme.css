@@ -1,0 +1,143 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Shared style (architecture 8.3): flat geometry, one radius, system font, no shadows or gradients. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #f4f3ee;
+  --ink: #17191d;
+  --muted: #565b64;
+  --line: #c3c1b8;
+  --accent-1: #1f62c8; /* blue */
+  --accent-2: #a85a00; /* amber */
+  --accent-3: #bd2f55; /* crimson */
+  --accent-4: #137a5c; /* green */
+  --radius: 6px;
+  --space: 1rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131418;
+    --ink: #edece6;
+    --muted: #a3a8b3;
+    --line: #3a3d46;
+    --accent-1: #6ea8ff;
+    --accent-2: #f0a640;
+    --accent-3: #ff7a99;
+    --accent-4: #48cfa4;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 1rem/1.5 system-ui, sans-serif;
+  overflow-wrap: break-word;
+}
+
+h1, h2, h3 { line-height: 1.2; margin: 0 0 calc(var(--space) / 2); }
+h1 { font-size: 1.6rem; }
+h2 { font-size: 1.25rem; }
+h3 { font-size: 1.05rem; }
+p { margin: 0 0 var(--space); }
+a { color: var(--accent-1); }
+ul, ol { margin: 0 0 var(--space); padding-left: 1.4rem; }
+li { margin-bottom: 0.25rem; }
+svg, canvas { max-width: 100%; }
+
+.page {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: var(--space);
+  padding-left: max(var(--space), env(safe-area-inset-left));
+  padding-right: max(var(--space), env(safe-area-inset-right));
+  padding-bottom: max(var(--space), env(safe-area-inset-bottom));
+}
+.panel {
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  padding: var(--space);
+  margin-bottom: var(--space);
+}
+.panel > :last-child { margin-bottom: 0; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--space) / 2); }
+.panel > .row:not(:last-child), .page > .row { margin-bottom: var(--space); }
+.muted { color: var(--muted); }
+
+button, .btn, select, input {
+  min-height: 48px;
+  font: inherit;
+  color: var(--ink);
+  background: transparent;
+  border: 2px solid var(--ink);
+  border-radius: var(--radius);
+  padding: 0.5rem 1rem;
+}
+button, .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.btn-primary { background: var(--ink); color: var(--bg); }
+button:disabled, .btn[aria-disabled="true"] {
+  border-style: dashed;
+  border-color: var(--muted);
+  background: transparent;
+  color: var(--muted);
+  cursor: default;
+}
+:focus-visible { outline: 3px solid var(--accent-1); outline-offset: 2px; }
+select { background: var(--bg); }
+
+/* Badges differ by mark shape as well as colour. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.15rem 0.6rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.badge::before { content: ""; width: 0.6rem; height: 0.6rem; border: 2px solid var(--muted); border-radius: 50%; }
+.badge-ok { border-color: var(--accent-4); }
+.badge-ok::before { border-color: var(--accent-4); background: var(--accent-4); }
+.badge-warn { border-color: var(--accent-2); }
+.badge-warn::before { border-color: var(--accent-2); }
+.badge-bad { border-color: var(--accent-3); }
+.badge-bad::before { height: 0.25rem; border: 0; border-radius: 0; background: var(--accent-3); }
+
+table { width: 100%; border-collapse: collapse; margin-bottom: var(--space); font-variant-numeric: tabular-nums; }
+th, td { text-align: left; vertical-align: top; padding: 0.35rem 0.5rem 0.35rem 0; border-bottom: 1px solid var(--line); }
+
+code, pre, .code { font-family: ui-monospace, "Cascadia Mono", Menlo, "Roboto Mono", monospace; }
+pre { overflow-x: auto; margin: 0 0 var(--space); }
+.code {
+  display: block;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+  border: 2px dashed var(--line);
+  border-radius: var(--radius);
+  padding: calc(var(--space) / 2) var(--space);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

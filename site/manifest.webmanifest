@@ -1,0 +1,16 @@
+{
+  "name": "Ultrasonic Games",
+  "short_name": "Ultrasonic",
+  "description": "Phone games that connect by near-ultrasonic sound, with no network.",
+  "lang": "en",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#131418",
+  "theme_color": "#131418",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

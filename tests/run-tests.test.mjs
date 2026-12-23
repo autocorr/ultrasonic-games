@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { AudioError } from '../site/src/audio/engine.js';
+import { EventLog } from '../site/src/diag/events.js';
+import { decodeReport } from '../site/src/diag/report.js';
+import {
+  ALL_LEVELS, SEARCH_LEVELS, TestRunner, describeEnv, describeLoop, loopEvents, loopPasses, searchLevel,
+} from '../site/src/diag/run-tests.js';
+
+// ---- Level search, with made-up measurements --------------------------------
+
+const heard = (snr, extra = {}) => ({
+  heard: true, delayMs: 100, delayVarMs: 0, snrDb: Array(9).fill(snr), noiseFloorDbfs: -90, clipped: false, ...extra,
+});
+const unheard = (extra = {}) => ({
+  heard: false, delayMs: null, delayVarMs: null, snrDb: Array(9).fill(null), noiseFloorDbfs: -90, clipped: false, ...extra,
+});
+/** Runs a search over measurements given per level; `tried` lists the levels used. */
+async function search(byLevel, levels) {
+  const tried = [];
+  const found = await searchLevel(async (level) => { tried.push(level); return byLevel(level); }, levels);
+  return { ...found, tried, codes: loopEvents(found).map((e) => e.code) };
+}
+
+test('levels are the ones the architecture lists', () => {
+  assert.deepEqual([...SEARCH_LEVELS], [-24, -18, -12, -6, 0]);
+  assert.deepEqual([...ALL_LEVELS], [-30, -27, -24, -21, -18, -15, -12, -9, -6, -3, 0]);
+  assert.ok(ALL_LEVELS.every((l) => !Object.is(l, -0)));
+});
+
+test('search stops at the first level when that passes', async () => {
+  const s = await search(() => heard(20));
+  assert.deepEqual([s.tried, s.levelDb, s.reason, s.codes], [[-24], -24, 'pass', []]);
+});
+
+test('search rises until it passes, and quiet failures on the way are not faults', async () => {
+  const s = await search((level) => (level < -18 ? unheard() : heard(level + 24)));
+  assert.deepEqual([s.tried, s.levelDb, s.reason, s.codes], [[-24, -18, -12], -12, 'pass', []]);
+  assert.equal(s.result.snrDb[4], 12);
+});
+
+test('never passing ends at 0 dB: P03 if weak, A07 if not heard at all', async () => {
+  const weak = await search(() => heard(5));
+  assert.deepEqual([weak.tried, weak.levelDb, weak.reason, weak.codes], [[...SEARCH_LEVELS], 0, 'last', ['P03']]);
+  const deaf = await search(() => unheard());
+  assert.deepEqual([deaf.levelDb, deaf.reason, deaf.codes], [0, 'last', ['A07']]);
+  const noisy = await search(() => heard(5, { noiseFloorDbfs: -45 }));
+  assert.deepEqual(noisy.codes, ['P03', 'P01']);
+});
+
+test('clipping stops the search, and too quiet is not claimed', async () => {
+  const s = await search((level) => heard(5, { clipped: level === -12 }));
+  assert.deepEqual([s.tried, s.reason, s.codes], [[-24, -18, -12], 'clipped', []]);
+  const passing = await search(() => heard(20, { clipped: true }));
+  assert.equal(passing.reason, 'pass');
+});
+
+test('one chosen level below 0 dB raises neither A07 nor P03', async () => {
+  for (const result of [heard(3), unheard()]) {
+    const s = await search(() => result, [-18]);
+    assert.deepEqual([s.tried, s.levelDb, s.reason, s.codes], [[-18], -18, 'last', []]);
+  }
+  assert.deepEqual((await search(() => unheard(), [0])).codes, ['A07']);
+});
+
+test('an error during a measurement ends the search with that error', async () => {
+  let count = 0;
+  const failing = searchLevel(async () => {
+    if (++count === 3) throw new AudioError('A05', 'gone');
+    return heard(0);
+  });
+  await assert.rejects(failing, (e) => e.code === 'A05');
+  assert.equal(count, 3);
+});
+
+test('a delay that moves by more than 4 ms, within a run or between levels, is A08', async () => {
+  assert.deepEqual((await search(() => heard(20, { delayVarMs: 5 }))).codes, ['A08']);
+  const moving = await search((level) => (level === 0 ? heard(20, { delayMs: 130 }) : heard(5)));
+  assert.deepEqual(moving.codes, ['A08']);
+  assert.deepEqual((await search((l) => (l === 0 ? heard(20, { delayMs: 103 }) : heard(5)))).codes, []);
+});
+
+test('passing needs every tone from 17.5 to 19.5 kHz and no others', () => {
+  assert.equal(loopPasses(heard(0, { snrDb: [0, 0, 0, 12, 12, 12, 12, 12, 0] })), true);
+  for (let i = 3; i <= 7; i++) {
+    for (const bad of [11.9, null]) {
+      const snrDb = Array(9).fill(30);
+      snrDb[i] = bad;
+      assert.equal(loopPasses(heard(0, { snrDb })), false);
+    }
+  }
+  assert.equal(loopPasses(unheard()), false);
+});
+
+test('readings say what was reached, and never round a miss up to a pass', () => {
+  const pass = describeLoop({ levelDb: -12, result: heard(20), reason: 'pass' });
+  assert.equal(pass.verdict, 'ok');
+  assert.equal(pass.headline, 'Pass at −12 dB');
+  assert.equal(pass.advice, '');
+  const result = heard(0, { snrDb: [30, 30, 30, 20, 14, 11.9, 3, 0, null] });
+  const weak = describeLoop({ levelDb: 0, result, reason: 'last' });
+  assert.equal(weak.reading, 'Reached 12 dB: 17.5, 18 kHz. Too weak: 18.5 (11 dB), 19 (3 dB), 19.5 (0 dB or below). ' +
+    'Delay 100 ms, steady.');
+  assert.match(weak.advice, /media volume one step/);
+  // Volume is only suggested once the app's own level is at its limit.
+  for (const r of [heard(3), unheard()]) {
+    assert.doesNotMatch(describeLoop({ levelDb: -6, result: r, reason: 'last' }).advice, /volume/);
+  }
+  assert.match(describeLoop({ levelDb: 0, result: unheard(), reason: 'last' }).advice, /volume one step/);
+  assert.match(describeLoop({ levelDb: 0, result: heard(null), reason: 'last' }).headline, /not measured/i);
+});
+
+// ---- The whole runner, with a simulated device ------------------------------
+
+const ENV = {
+  os: 'android', engine: 'gecko', version: 150, https: true, mic: true, worklet: true, offline: true,
+  audioSession: false, setSinkId: false, wakeLock: true, installed: false, ecOff: true, nsOff: true,
+  contextRate: 48000, micRate: 48000, baseLatencyMs: 10, outputLatencyMs: 40,
+};
+const DELAY = 4800;
+
+/** A session whose microphone hears its own playback, faster than real time. */
+function fakeSession({ gain = 0.1, noise = 0.0005, onBlock = () => {}, stallAfter = Infinity } = {}) {
+  const rate = 48000;
+  const listeners = new Set();
+  const playing = [];
+  let now = 0;
+  let seed = 7;
+  const session = {
+    sampleRate: rate, closed: false, blocks: 0, played: [],
+    now: () => now,
+    onCapture(cb) { listeners.add(cb); return () => listeners.delete(cb); },
+    play(samples, at) {
+      session.played.push(samples.reduce((m, v) => Math.max(m, v), 0));
+      playing.push({ samples: samples.slice(), at: at + DELAY });
+      return Promise.resolve({ started: true, late: false });
+    },
+    async close() { session.closed = true; },
+  };
+  const tick = () => {
+    if (session.closed) return;
+    for (let n = 0; n < 16 && session.blocks < stallAfter; n++) {
+      const samples = new Float32Array(1024);
+      for (let i = 0; i < 1024; i++) {
+        seed = (seed * 48271) % 2147483647;
+        samples[i] = noise * (seed / 1073741824 - 1);
+        for (const p of playing) samples[i] += gain * (p.samples[now + i - p.at] ?? 0);
+      }
+      const start = now;
+      now += 1024;
+      session.blocks++;
+      for (const cb of [...listeners]) cb({ start, samples });
+      onBlock(session.blocks, session);
+    }
+    setImmediate(tick);
+  };
+  setImmediate(tick);
+  return session;
+}
+
+function bench({ open, ...deps } = {}) {
+  const sessions = [];
+  const out = { sessions, opened: [], results: [], progress: [], taps: [], locks: 0, log: new EventLog() };
+  out.runner = new TestRunner({
+    openAudio: async ({ path, onEvent }) => {
+      out.opened.push(path);
+      assert.ok(sessions.every((s) => s.closed), 'the previous session is closed first');
+      const session = await open?.({ path, onEvent, attempt: out.opened.length }) ?? fakeSession();
+      sessions.push(session);
+      return session;
+    },
+    log: out.log,
+    collect: async (session) => (session ? ENV : { ...ENV, ecOff: null, nsOff: null, contextRate: null, micRate: null,
+      baseLatencyMs: null, outputLatencyMs: null }),
+    keepAwake: async () => { out.locks++; return { release: async () => { out.locks--; } }; },
+    askTap: (message, action) => { if (message) out.taps.push(message); out.tap = action; if (message) out.onTap?.(); },
+    onResult: (r) => out.results.push(r),
+    onProgress: (p) => { out.progress.push(p); },
+    stallMs: 200,
+    ...deps,
+  });
+  return out;
+}
+const shape = (b) => b.results.map((r) => [r.test, r.path, r.event]);
+async function assertIdle(b) {
+  await new Promise(setImmediate);
+  assert.equal(b.runner.busy, false);
+  assert.ok(b.sessions.every((s) => s.closed));
+  assert.equal(b.locks, 0);
+  assert.equal(b.progress.at(-1), null);
+}
+
+test('run everything: ENV then LOOP per path, one report each, sessions closed in between', async () => {
+  const b = bench();
+  const running = b.runner.runAll([0, 3]);
+  assert.deepEqual(b.opened, [0], 'opened inside the tap, before anything is awaited');
+  assert.equal(b.runner.busy, true);
+  assert.equal(await b.runner.runEnv(), false, 'no overlapping run');
+  await running;
+  assert.deepEqual(shape(b), [['ENV', null, null], ['LOOP', 0, null], ['LOOP', 3, null]]);
+  assert.deepEqual(b.opened, [0, 3]);
+  const loop = decodeReport(b.results[2].code).values;
+  assert.equal(loop.path, 3);
+  assert.equal(loop.levelDb, -24);
+  assert.equal(loop.delayMs, 100);
+  assert.equal(b.results[2].verdict, 'ok');
+  assert.equal(b.log.summary(), '');
+  await assertIdle(b);
+});
+
+test('the reported level is the last one played, and playback gets louder only as far as needed', async () => {
+  const b = bench({ open: () => fakeSession({ gain: 0.03, noise: 0.005 }) });
+  await b.runner.runLoop(0);
+  const { values } = decodeReport(b.results[0].code);
+  const played = b.sessions[0].played.map((peak) => Math.round(20 * Math.log10(peak / 0.7)) || 0);
+  assert.deepEqual(played, SEARCH_LEVELS.slice(0, played.length));
+  assert.ok(played.length > 1 && played.length < 5, `${played}`);
+  assert.equal(values.levelDb, played.at(-1));
+  assert.equal(b.results[0].verdict, 'ok');
+  assert.equal(b.log.summary(), '');
+  await assertIdle(b);
+});
+
+test('a chosen level is played once', async () => {
+  const b = bench();
+  await b.runner.runLoop(3, -9);
+  assert.equal(b.sessions[0].played.length, 1);
+  assert.equal(decodeReport(b.results[0].code).values.levelDb, -9);
+  await assertIdle(b);
+});
+
+test('nothing heard gives a decodable report and A07', async () => {
+  const b = bench({ open: () => fakeSession({ gain: 0 }) });
+  await b.runner.runLoop(0);
+  const { values } = decodeReport(b.results[0].code);
+  assert.equal(values.levelDb, 0);
+  assert.deepEqual(values.snrDb, Array(9).fill(null));
+  assert.equal(b.log.summary(), 'A07');
+  await assertIdle(b);
+});
+
+test('stopped midway: no report, no event, everything released', async () => {
+  const b = bench({ open: () => fakeSession({ gain: 0, onBlock: (n) => { if (n === 400) b.runner.stop(); } }) });
+  await b.runner.runAll([0, 3]);
+  assert.deepEqual(shape(b), [['ENV', null, null]]);
+  assert.ok(b.sessions[0].played.length >= 1 && b.sessions[0].played.length < 5);
+  assert.deepEqual(b.opened, [0]);
+  assert.equal(b.log.summary(), '');
+  await assertIdle(b);
+});
+
+test('a later path that wants a tap gets one and continues', async () => {
+  const wants = Object.assign(new AudioError('A05', 'suspended'), { needsTap: true });
+  const b = bench({ open: ({ attempt }) => { if (attempt === 2) throw wants; } });
+  b.onTap = () => setImmediate(() => {
+    const before = b.opened.length;
+    b.tap();
+    assert.equal(b.opened.length, before + 1, 'opened inside the tap');
+  });
+  await b.runner.runAll([0, 3]);
+  assert.equal(b.taps.length, 1);
+  assert.deepEqual(b.opened, [0, 3, 3]);
+  assert.deepEqual(shape(b).at(-1), ['LOOP', 3, null]);
+  assert.equal(b.log.summary(), '', 'not a fault if the tap helped');
+  await assertIdle(b);
+});
+
+test('stop while waiting for a tap', async () => {
+  const b = bench({ open: () => { throw Object.assign(new AudioError('A05', 'x'), { needsTap: true }); } });
+  b.onTap = () => setImmediate(() => b.runner.stop());
+  await b.runner.runAll([0]);
+  assert.deepEqual(b.results, []);
+  await assertIdle(b);
+});
+
+test('denied microphone: ENV code still given, one A01, no further prompts', async () => {
+  const b = bench({ open: () => { throw new AudioError('A01', 'denied'); } });
+  await b.runner.runAll([0, 1, 3]);
+  assert.deepEqual(b.opened, [0]);
+  assert.deepEqual(shape(b), [['ENV', null, 'A01'], ['LOOP', 0, 'A01']]);
+  assert.equal(decodeReport(b.results[0].code).values.contextRate, null);
+  assert.equal(b.log.summary(), 'A01');
+  await assertIdle(b);
+});
+
+test('one failing path does not stop the others', async () => {
+  const b = bench({ open: ({ path }) => { if (path === 1) throw new AudioError('A03', 'rate'); } });
+  await b.runner.runAll([0, 1, 3]);
+  assert.deepEqual(shape(b), [['ENV', null, null], ['LOOP', 0, null], ['LOOP', 1, 'A03'], ['LOOP', 3, null]]);
+  await assertIdle(b);
+});
+
+test('hidden page mid-test: asks for a tap, then repeats only what is missing', async () => {
+  let once = true;
+  const b = bench({ open: () => fakeSession({
+    onBlock: (n) => { if (n === 150 && once) { once = false; b.runner.interrupt('the page was hidden'); } },
+  }) });
+  b.onTap = () => setImmediate(() => b.tap());
+  await b.runner.runAll([0]);
+  assert.deepEqual(shape(b), [['ENV', null, null], ['LOOP', 0, null]]);
+  assert.equal(b.log.summary(), 'A05');
+  await assertIdle(b);
+});
+
+test('interrupted twice, or without a way to ask: A05 is shown', async () => {
+  const cut = ({ onEvent }) => fakeSession({ onBlock: (n) => { if (n === 150) onEvent({ code: 'A05', detail: 'call' }); } });
+  const b = bench({ open: cut });
+  b.onTap = () => setImmediate(() => b.tap());
+  await b.runner.runLoop(0);
+  assert.deepEqual(shape(b), [['LOOP', 0, 'A05']]);
+  assert.equal(b.log.summary(), 'A05x2');
+  await assertIdle(b);
+});
+
+test('audio that stops flowing ends in A05, not a hang', async () => {
+  const b = bench({ open: () => fakeSession({ stallAfter: 100 }), askTap: null });
+  await b.runner.runAll([0]);
+  assert.deepEqual(shape(b), [['ENV', null, null], ['LOOP', 0, 'A05']]);
+  await assertIdle(b);
+});
+
+test('recording hands over exactly the time asked for; listening lasts until stopped', async () => {
+  const b = bench();
+  let got;
+  await b.runner.record(0, (samples, rate) => { got = [samples.length, rate]; }, 2);
+  assert.deepEqual(got, [96000, 48000]);
+  let blocks = 0;
+  const l = bench({ onAudio: () => { if (++blocks === 50) l.runner.stop(); } });
+  await l.runner.listen(0);
+  assert.ok(blocks >= 50);
+  assert.deepEqual(l.results, []);
+  await assertIdle(l);
+});
+
+test('an unexpected error is shown, not swallowed', async () => {
+  const b = bench({ collect: async () => { throw new Error('boom'); } });
+  await b.runner.runEnv();
+  assert.match(b.results[0].reading, /boom/);
+  await assertIdle(b);
+});
+
+test('ENV reading names what is still on', () => {
+  assert.equal(describeEnv(ENV).verdict, 'ok');
+  const on = describeEnv({ ...ENV, ecOff: false, nsOff: null });
+  assert.equal(on.verdict, 'warn');
+  assert.match(on.reading, /Firefox 150 on Android, 48 kHz, echo cancellation still on, noise suppression not reported/);
+});
