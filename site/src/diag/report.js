@@ -3,7 +3,9 @@
 
 /** Crockford base 32: index is the 5-bit value. */
 export const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/** Format version of new codes. LINK changed once; its older codes still decode. */
 const VERSION = "A";
+const LINK_VERSION = "B";
 /** Value of `Z`: not measured (all five bits set in a feature mask). */
 const UNMEASURED = 31;
 /** Two-character form of `ZZ`, used for "not measured" in two-character integers. */
@@ -20,7 +22,7 @@ export class ReportError extends Error {
 // ---- Schema ---------------------------------------------------------------
 
 /** A measured number: divided by `step`, rounded, limited to 0..30. A negative step is for dBFS.
- * `down` rounds down instead, so that a decoded SNR never overstates the signal. */
+ * `down` rounds down instead, so that a decoded SNR never overstates the signal. `base` is the value of 0. */
 const num = (key, label, step, unit, opts = {}) => ({ kind: "num", key, label, step, unit, ...opts });
 const nums = (key, step, unit, labels, opts) =>
   labels.map((label, index) => ({ ...num(key, label, step, unit, opts), index, size: labels.length }));
@@ -35,6 +37,8 @@ const mask = (bits) => ({ kind: "mask", bits: bits.map(([key, label]) => ({ key,
 
 const RATES = ["other", 48000, 44100, 16000, 24000, 96000];
 const PROFILE = { kind: "profile", names: ["N", "R", "W"] };
+/** LINK adds 16 if quieter levels were not measured, so that a lower one might pass too. */
+const LINK_PROFILE = { ...PROFILE, late: true };
 const PATH = int("path", "Audio path", 0, 3);
 /** LINK sends both paths in one character: the listener's plus 4 times the sender's. */
 const PATHS = { kind: "paths" };
@@ -73,14 +77,15 @@ const SCHEMA = {
   },
   LINK: {
     number: 3,
+    version: LINK_VERSION,
     fields: [
-      PROFILE,
+      LINK_PROFILE,
       PATHS,
       LEVEL,
       wide("lost", "Frames lost of 64", 64),
       num("rawBerPct", "Raw bit errors", 1, "%"),
-      num("snrMedianDb", "Median SNR", 2, "dB", { signed: true, down: true }),
-      num("snrP10Db", "10th-percentile SNR", 2, "dB", { signed: true, down: true }),
+      num("snrMedianDb", "Median SNR", 2, "dB", { signed: true, down: true, base: -10 }),
+      num("snrP10Db", "10th-percentile SNR", 2, "dB", { signed: true, down: true, base: -10 }),
       num("delaySpreadMs", "Delay spread", 2, "ms"),
       // Section 9.1 limits numbers to 0..30, so only the size of the offset fits, not its sign.
       num("freqOffsetHz", "Frequency offset (size only)", 5, "Hz", { magnitude: true }),
@@ -101,11 +106,15 @@ const SCHEMA = {
     ],
   },
 };
+/** Older formats that can still be read. */
+const OLD_FIELDS = {
+  LINK: { A: SCHEMA.LINK.fields.map((f) => (f.late ? PROFILE : f.base ? { ...f, base: 0 } : f)) },
+};
 const widthOf = (f) => (f.kind === "wide" ? 2 : 1);
 const keysOf = (f) => (f.kind === "mask" ? f.bits.map((b) => b.key)
-  : f.kind === "profile" ? ["profile", "testBand"] : f.kind === "paths" ? ["path", "senderPath"] : [f.key]);
+  : f.kind === "profile" ? ["profile", "testBand", ...(f.late ? ["startMissed"] : [])] : f.kind === "paths" ? ["path", "senderPath"] : [f.key]);
 /** Total characters in a code for a test: test, version, fields, two check characters. */
-const lengthOf = (spec) => 4 + spec.fields.reduce((n, f) => n + widthOf(f), 0);
+const lengthOf = (fields) => 4 + fields.reduce((n, f) => n + widthOf(f), 0);
 
 // ---- CRC ------------------------------------------------------------------
 
@@ -153,7 +162,7 @@ function encodeField(f, values) {
     if (missing(profile)) return [UNMEASURED];
     const p = f.names.indexOf(profile);
     if (p < 0) throw new ReportError(`profile: ${JSON.stringify(profile)} is not one of ${f.names.join(", ")}`);
-    return [p + (testBand ? 8 : 0)];
+    return [p + (testBand ? 8 : 0) + (f.late && values.startMissed ? 16 : 0)];
   }
   if (f.kind === "paths") {
     if (missing(values.path) && missing(values.senderPath)) return [UNMEASURED];
@@ -171,7 +180,7 @@ function encodeField(f, values) {
     case "num": {
       const x = number(v, f.key);
       if (x < f.min || x > f.max) throw new ReportError(`${f.key}: ${x} is not from ${f.min} to ${f.max}`);
-      const q = (f.down ? Math.floor : Math.round)((f.magnitude ? Math.abs(x) : x) / f.step);
+      const q = (f.down ? Math.floor : Math.round)(((f.magnitude ? Math.abs(x) : x) - (f.base ?? 0)) / f.step);
       return [Math.min(30, Math.max(0, q))];
     }
     case "int":
@@ -211,7 +220,7 @@ export function encodeReport(test, values) {
   const known = spec.fields.flatMap(keysOf);
   const stray = Object.keys(values).filter((key) => !known.includes(key));
   if (stray.length) throw new ReportError(`${name} has no value named ${stray.join(", ")}`);
-  const symbols = [spec.number, ALPHABET.indexOf(VERSION)];
+  const symbols = [spec.number, ALPHABET.indexOf(spec.version ?? VERSION)];
   for (const f of spec.fields) symbols.push(...encodeField(f, values));
   const crc = crc10(symbols);
   symbols.push(crc >> 5, crc & 31);
@@ -249,11 +258,13 @@ function decodeField(f, symbols, out) {
     if (s === UNMEASURED) {
       add("profile", "Profile", null);
       add("testBand", "Test band T", null);
+      if (f.late) add("startMissed", "Quieter levels not measured", null);
       return;
     }
-    if ((s & 7) >= f.names.length || s >= 16) invalid("Profile");
+    if ((s & 7) >= f.names.length || s >= (f.late ? 32 : 16)) invalid("Profile");
     add("profile", "Profile", f.names[s & 7]);
     add("testBand", "Test band T", Boolean(s & 8));
+    if (f.late) add("startMissed", "Quieter levels not measured", Boolean(s & 16));
     return;
   }
   if (f.kind === "paths") {
@@ -273,7 +284,7 @@ function decodeField(f, symbols, out) {
     }
   } else if (s !== UNMEASURED) {
     if (f.kind === "num") {
-      value = s * f.step || 0; // no -0
+      value = s * f.step + (f.base ?? 0) || 0; // no -0
       if (value < f.min) invalid(f.label);
       // The ends of the range also stand for everything beyond them.
       const low = f.step > 0 ? "atMost" : "atLeast";
@@ -319,22 +330,23 @@ export function decodeReport(text) {
   const n = symbols.length;
   const checkOk = crc10(symbols.slice(0, -2)) === symbols[n - 2] * 32 + symbols[n - 1];
 
-  if (!test || version !== VERSION) {
+  const current = SCHEMA[test]?.version ?? VERSION;
+  const fields = version === current ? SCHEMA[test]?.fields : OLD_FIELDS[test]?.[version];
+  if (!fields) {
     if (!checkOk) throw new ReportError("check failed: one or more characters are wrong (look at the first two)");
     throw new ReportError(test
-      ? `unknown report version "${version}": this decoder reads version ${VERSION}`
+      ? `unknown report version "${version}": this decoder reads version ${current}`
       : `unknown test number "${clean[0]}"`);
   }
-  const spec = SCHEMA[test];
-  if (n !== lengthOf(spec)) {
-    throw new ReportError(`wrong length: ${test} codes have ${lengthOf(spec)} characters, got ${n} ` +
+  if (n !== lengthOf(fields)) {
+    throw new ReportError(`wrong length: ${test} codes have ${lengthOf(fields)} characters, got ${n} ` +
       "(a character is missing or extra, or the first one is wrong)");
   }
   if (!checkOk) throw new ReportError("check failed: one or more characters are wrong");
 
   const out = { test, version, code: group(clean), fields: [], values: {} };
   let at = 2;
-  for (const f of spec.fields) {
+  for (const f of fields) {
     decodeField(f, symbols.slice(at, at + widthOf(f)), out);
     at += widthOf(f);
   }

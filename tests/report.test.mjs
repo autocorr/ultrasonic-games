@@ -14,7 +14,7 @@ const SAMPLES = {
     noiseFloorDbfs: -84, clipped: false,
   },
   LINK: {
-    profile: "R", testBand: true, path: 1, senderPath: 0, levelDb: -12, lost: 40, rawBerPct: 3, snrMedianDb: 24, snrP10Db: 18,
+    profile: "R", testBand: true, startMissed: true, path: 1, senderPath: 0, levelDb: -12, lost: 40, rawBerPct: 3, snrMedianDb: 24, snrP10Db: 18,
     delaySpreadMs: 6, freqOffsetHz: 15,
   },
   NET: {
@@ -27,7 +27,7 @@ const SAMPLES = {
 const GOLDEN = {
   ENV: "1A23-4CFT-1114-21",
   LOOP: "2A06-FEDC-B975-Z92N-0GP",
-  LINK: "3A91-4183-C933-A0",
+  LINK: "3BS1-4183-HE33-P0",
   NET: "4A00-3Z02-ZZZ2-8E10-FF",
 };
 
@@ -39,7 +39,7 @@ test("golden codes encode and decode", () => {
     assert.equal(encodeReport(name, values), GOLDEN[name]);
     const report = decodeReport(GOLDEN[name]);
     assert.equal(report.test, name);
-    assert.equal(report.version, "A");
+    assert.equal(report.version, name === "LINK" ? "B" : "A");
     assert.deepEqual(report.values, values);
   }
 });
@@ -166,7 +166,7 @@ test("a decoded SNR never overstates the signal", () => {
     for (const g of loop(x)) assert.ok(g <= x && x - g < 3, `${x} -> ${g}`);
     for (const key of ["snrMedianDb", "snrP10Db"]) {
       const g = link(key, x);
-      assert.ok(g <= x && x - g < 2, `${key}: ${x} -> ${g}`);
+      assert.ok(g <= x && (x - g < 2 || g === 50), `${key}: ${x} -> ${g}`);
     }
   }
   assert.equal(loop(11.99)[0], 9); // just misses the 12 dB pass mark, and must read that way
@@ -185,6 +185,17 @@ test("values beyond the range are limited and marked", () => {
   assert.equal(field("LINK", { freqOffsetHz: -40 }, "freqOffsetHz").value, 40);
 });
 const pick = (f) => [f.value, f.bound];
+
+test("LINK codes of the first format still decode, with SNRs that start at 0 dB", () => {
+  const { version, values, fields } = decodeReport("3A91-4183-C933-A0");
+  const { startMissed, ...rest } = SAMPLES.LINK;
+  assert.equal(version, "A");
+  assert.deepEqual(values, rest);
+  assert.ok(!fields.some((f) => f.key === "startMissed"));
+  assert.equal(encodeReport("LINK", { profile: "N", snrMedianDb: -3 }).slice(0, 2), "3B");
+  assert.equal(decodeReport(encodeReport("LINK", { snrMedianDb: -3 })).values.snrMedianDb, -4);
+  assert.equal(decodeReport(encodeReport("LINK", { snrMedianDb: -20 })).fields.find((f) => f.key === "snrMedianDb").bound, "atMost");
+});
 
 test("LINK carries the audio paths of both devices", () => {
   for (let path = 0; path < 4; path++) {

@@ -5,7 +5,7 @@ import {
   BLOCK_GAP, LinkListener, describeLink, linkEvents, linkFrame, linkPasses, makePlan, readLinkFrame, renderBlock,
 } from '../site/src/diag/link.js';
 import { PROFILES, TEST_BAND_PROFILES } from '../site/src/phy/profiles.js';
-import { ROOMS, gaussian, makeRandom, throughRoom } from '../tools/channel.mjs';
+import { ROOMS, makeRandom, noiseTable, throughRoom } from '../tools/channel.mjs';
 
 // ---- The plan and its frames -----------------------------------------------------
 
@@ -47,13 +47,15 @@ function listen({ profileIds = [0, 1, 2], testBand = false, senderPath = 0, gain
   lead = 70000, startAt = 0, stopAfter = Infinity, drift = 0, skip = null, seed = 1 } = {}) {
   const plan = makePlan({ profileIds, testBand, senderPath });
   const random = makeRandom(seed);
+  const hiss = noiseTable(seed);
   const results = [];
-  const listener = new LinkListener({ onResult: (r) => results.push(r) });
+  const unfinished = [];
+  const listener = new LinkListener({ onResult: (r) => results.push(r), onUnfinished: (p) => unfinished.push(...p.map((q) => q.name)) });
   let position = startAt;
   let sent = 0;
   const push = (sound) => {
     for (let i = 0; i < sound.length && !listener.done; i += 1024) {
-      const samples = Float32Array.from(sound.subarray(i, i + 1024), (v) => v + noise * gaussian(random));
+      const samples = Float32Array.from(sound.subarray(i, i + 1024), (v, k) => v + noise * hiss(position + k));
       listener.feed({ start: position, samples });
       position += samples.length;
     }
@@ -75,7 +77,7 @@ function listen({ profileIds = [0, 1, 2], testBand = false, senderPath = 0, gain
     push(sound.map((v) => v * g));
   }
   push(new Float32Array(60000));
-  return { results, listener, sent, summary: results.map((r) => [r.profile.name, r.levelDb, r.lost]) };
+  return { results, unfinished, listener, sent, summary: results.map((r) => [r.profile.name, r.levelDb, r.lost]) };
 }
 
 test('a good link passes every profile at the quietest level, and the listener then finishes', () => {
@@ -109,25 +111,6 @@ test('too weak at every level: the 0 dB block is reported, with P03', () => {
   assert.deepEqual(linkEvents(results[0]).map((e) => e.code), ['P03']);
 });
 
-test('losses before the first readable frame of a block count', () => {
-  // Nothing gets through for the first 20 frames of the block.
-  const plan = makePlan({ profileIds: [0] });
-  const sound = renderBlock(plan, plan.blocks[0]);
-  sound.fill(0, 0, 20 * 10112);
-  const random = makeRandom(3);
-  const results = [];
-  const listener = new LinkListener({ onResult: (r) => results.push(r) });
-  const all = new Float32Array(50000 + 2 * plan.length);
-  all.set(sound, 50000);
-  for (let i = 0; i < all.length && !listener.done; i += 1024) {
-    listener.feed({ start: i, samples: Float32Array.from(all.subarray(i, i + 1024), (v) => v * 0.1 + 0.0005 * gaussian(random)) });
-  }
-  assert.ok(listener.done, 'ends once the sender is clearly gone');
-  assert.deepEqual([results.length, results[0].levelDb, results[0].lost, results[0].passed], [1, -24, 20, false]);
-  assert.match(describeLink(results[0]).advice, /sender stopped/);
-  assert.deepEqual(linkEvents(results[0]), [], 'not a fault: louder levels were never sent');
-});
-
 test('listening from the middle of a block measures the next one and says that a level was missed', () => {
   const { summary, results } = listen({ profileIds: [0], lead: 3000, startAt: 987654321 });
   assert.equal(summary[0][1], -24, 'a run that begins just after listening does is complete');
@@ -135,25 +118,25 @@ test('listening from the middle of a block measures the next one and says that a
   const plan = makePlan({ profileIds: [0] });
   const late = [];
   const listener = new LinkListener({ onResult: (r) => late.push(r) });
-  const random = makeRandom(4);
+  const hiss = noiseTable(4);
   let at = 5000;
   for (const block of plan.blocks.slice(0, 3)) {
     const sound = new Float32Array(block.length);
     sound.set(renderBlock(plan, block));
     for (let i = block.index ? 0 : 200000; i < sound.length && !listener.done; i += 1024) {
-      const samples = Float32Array.from(sound.subarray(i, i + 1024), (v) => v * 0.1 + 0.0005 * gaussian(random));
+      const samples = Float32Array.from(sound.subarray(i, i + 1024), (v, k) => v * 0.1 + 0.0005 * hiss(at + k));
       listener.feed({ start: at, samples });
       at += samples.length;
     }
   }
   assert.deepEqual(late.map((r) => [r.levelDb, r.lost, r.missedStart]), [[-18, 0, true]]);
-  assert.match(describeLink(late[0]).advice, /missed/);
+  assert.match(describeLink(late[0]).advice, /not measured/);
 });
 
 test('different clocks, room echo and skipped audio do not lose the sender', () => {
   assert.deepEqual(listen({ drift: 200, room: 'near' }).results.map((r) => r.passed), [true, true, true]);
   const { results } = listen({ profileIds: [0], skip: { block: 0, at: 30 * 10112 + 300, length: 2048 } });
-  assert.ok(results[0].lost <= 5, `${results[0].lost}`); // the damaged frame, and those until the search widens
+  assert.ok(results[0].lost <= 2, `${results[0].lost}`);
 });
 
 test('the test band is recognised without being told', () => {
@@ -163,15 +146,15 @@ test('the test band is recognised without being told', () => {
 });
 
 test('one profile that never gets through does not hold up or spoil the others', () => {
-  const { summary } = listen({ gain: (b) => (b.profile.name === 'W' ? 0 : 0.1) });
-  assert.deepEqual(summary.slice(0, 2), [['N', -24, 0], ['R', -24, 0]]);
-  assert.deepEqual(summary[2], ['W', -24, 64]);
+  const { summary, unfinished } = listen({ gain: (b) => (b.profile.name === 'W' ? 0 : 0.1) });
+  assert.deepEqual(summary, [['N', -24, 0], ['R', -24, 0]]);
+  assert.deepEqual(unfinished, ['W']);
 });
 
 test('noise alone is never taken for a sender', () => {
-  const random = makeRandom(5);
+  const hiss = noiseTable(5);
   const listener = new LinkListener({ onResult: () => assert.fail('a result from noise') });
-  for (let i = 0; i < 1500; i++) listener.feed({ start: 1024 * i, samples: Float32Array.from({ length: 1024 }, () => 0.1 * gaussian(random)) });
+  for (let i = 0; i < 1500; i++) listener.feed({ start: 1024 * i, samples: Float32Array.from({ length: 1024 }, (_, k) => 0.1 * hiss(1024 * i + k)) });
   assert.equal(listener.locked, false);
   assert.equal(listener.strayPreambles, 0);
 });

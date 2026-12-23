@@ -136,7 +136,8 @@ read nor set the media volume, so the app asks for a moderate setting (about hal
 | Profile | Target SNR at the weakest listener † |
 |---|---|
 | N | 14 dB |
-| R, W | 8 dB |
+| R | 8 dB |
+| W | 6 dB (the same signal as 8 dB in 2 kHz: its band is wider) |
 
 - **Before anyone has reported:** `BEACON`, `JOIN` and `GRANT` cycle through −18, −12, −6 and 0 dB, so
   distant phones are reached without staying loud.
@@ -184,7 +185,8 @@ Applied in this order; every field is sent most significant bit first.
 4. **Interleaving:** coded bit `i` goes to position `(37 × i) mod n`.
 5. **Mapping:** each group of 3 bits (N) or 4 bits (R, W) is the tone index in natural binary.
 
-The receiver finds the chirp by matched filter, measures energy at each tone, and runs a
+The receiver finds the chirp by matched filter. It receives from the strongest arrival, and if that fails the CRC, from
+the first arrival at least half as strong. It measures energy at each tone, and runs a
 soft-decision Viterbi decoder. A frame is accepted only if its CRC passes.
 
 ### 5.3 Measurements
@@ -194,7 +196,7 @@ ratio, delay spread, and result (ok, or CRC failure).
 
 - **SNR** is tone power over noise, with the noise counted across the profile's band. The noise is measured while
   the data plays, 500–1000 Hz outside both edges of the band, so echo does not count as noise and more volume
-  always raises the SNR. Above about 20 dB it reads low, because the tones spill slightly past the band.
+  always raises the SNR. Where noise inside the band can be measured in silence, the louder of the two counts. Above about 20 dB it reads low, because the tones spill slightly past the band.
 - **Delay spread** is the energy arriving during the guard over the average power during the data: the mean
   delay of the echoes. It cannot exceed the guard, 21 ms.
 
@@ -418,7 +420,8 @@ It also shows a live spectrum, a slot timeline and an event log, and can export 
 A report looks like `2A05-HGFE-…`. It contains, in order:
 
 1. Test number (1 character).
-2. Report format version (1 character, starting at `A`).
+2. Report format version of that test (1 character): `B` for `LINK`, `A` for the others. `LINK` format `A` had no
+   mark for quieter levels, and its SNRs started at 0 dB.
 3. Fields, each exactly one character unless stated.
 4. Check (2 characters): CRC-10, polynomial 0x233, initial value 0, over all earlier 5-bit values.
 
@@ -432,7 +435,7 @@ character first, limited to 0–1022, and `ZZ` means not measured. Feature field
 |---|---|
 | `ENV` | OS; browser engine; browser major version (2 characters); features A; features B; context rate; microphone rate; base latency (10 ms); output latency (10 ms) |
 | `LOOP` | audio path; transmit level (−3 dB); SNR at 15, 16, 17, 17.5, 18, 18.5, 19, 19.5 and 20 kHz (3 dB each); loopback delay (20 ms); delay variation (1 ms); noise floor (−4 dBFS); clipped samples (0 none, 1 some) |
-| `LINK` | profile; audio paths (the listener's plus 4 × the sender's); transmit level (−3 dB); frames lost of 64 (2 characters); raw bit errors (1%); median SNR (2 dB); 10th-percentile SNR (2 dB); delay spread (2 ms); size of the frequency offset, without its sign (5 Hz) |
+| `LINK` | profile (plus 16 if quieter levels were not measured); audio paths (the listener's plus 4 × the sender's); transmit level (−3 dB); frames lost of 64 (2 characters); raw bit errors (1%); median SNR (2 dB, 0 means −10 dB); 10th-percentile SNR (likewise); delay spread (2 ms); size of the frequency offset, without its sign (5 Hz) |
 | `NET` | profile; own slot; players; loss from each of slots 0–5 (4%); worst transmit timing error (1 ms); latency median and 95th percentile (100 ms each); recalibrations; underruns |
 
 | Enumerated field | Values |
@@ -446,7 +449,8 @@ character first, limited to 0–1022, and `ZZ` means not measured. Feature field
 
 ### 9.2 Event codes
 
-`P02` is raised by `LINK` when preambles arrive but frames fail although the SNR reaches its target. `P01` is raised when the noise floor is above −60 dBFS † and `LOOP` does not pass. `A07` and `P03` are
+`LINK` raises `P02` when a profile fails at 0 dB although its SNR reaches the target, and when it hears preambles but
+never a frame. `P01` is raised when the noise floor is above −60 dBFS † and `LOOP` does not pass. `A07` and `P03` are
 raised only after the 0 dB level has failed, and `A07` never on path 3, where the phone's own sound is removed.
 
 Codes are stable: a retired code is never reused. The log shows a count, such as `A07x3`.
@@ -482,9 +486,12 @@ One phone sends and one listens. The listener is told nothing: every frame says 
   - *test pattern*: the top 14 bits of the low 32 bits of `(64 × sequence + run description) × 0x9E3779B1`
 - The listener searches for every profile in both bands. The first frame it decodes gives the schedule, and
   every good frame corrects the timing. It then goes back to the start of that block, so earlier losses count.
-- A block counts only if it was heard from its start. After three failures in a row the search widens from
-  ±10 ms to ±50 ms, in case a phone skipped some audio.
+- A block counts only if it was heard from its start. A profile whose quieter blocks were not all heard is marked.
+- A frame missing from ±10 ms is looked for within ±50 ms. After three failures in a row the listener also searches
+  afresh, and follows the sender once two frames agree on a new timing. If that moved by less than 1 s, audio was skipped, and
+  measuring resumes from the first failure. Otherwise the sender was restarted, and its new run is measured.
 - Raw bit errors and both SNRs cover all 64 frames, since the listener knows what was sent. Delay spread and
-  frequency offset are medians over the good frames.
-- The listener ends once each profile has passed, the run is over, or three blocks in a row bring nothing. It
-  then gives one report per profile, for the first level that passed or the last level heard.
+  frequency offset are medians over the good frames. Noise inside the band is measured in the silence after each block.
+- A profile gets one report: for the first level that passed, or for 0 dB if none did. **A search that did not
+  reach the end of the 0 dB block gives no report**, only a message, because a sender that was stopped must not look like a
+  bad link. The listener ends when every profile is settled, the run is over, or three blocks bring no trace of the sender.

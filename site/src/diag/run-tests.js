@@ -4,7 +4,7 @@
 
 import { AudioError } from '../audio/engine.js';
 import { SEARCH_LEVELS, formatLevel } from './levels.js';
-import { LinkListener, describeLink, linkEvents, makePlan, renderBlock } from './link.js';
+import { LinkListener, describeLink, describeUnfinished, linkEvents, makePlan, renderBlock } from './link.js';
 import { analyzeLoop, makeLoopStimulus } from './loop-signal.js';
 import { encodeReport } from './report.js';
 
@@ -363,18 +363,24 @@ export class TestRunner {
         const plan = makePlan({ ...options, senderPath: path });
         await settle(session, guard, LINK_LEAD_S, (fraction) =>
           this.onProgress({ message: 'Sending soon. The other device must be listening already.', fraction }));
-        let sound = renderBlock(plan, plan.blocks[0]);
-        const origin = session.now() + Math.round(0.5 * session.sampleRate);
+        // Each block is queued as soon as the one before it starts, so even a long delay on this page does no harm.
+        const queue = (block, start) => {
+          const played = session.play(renderBlock(plan, block), start);
+          played.catch(() => {}); // awaited below, unless the run ends first
+          return played;
+        };
+        const lead = Math.round(0.5 * session.sampleRate);
+        const sound = renderBlock(plan, plan.blocks[0]);
+        const origin = session.now() + lead;
+        let played = session.play(sound, origin);
         for (const block of plan.blocks) {
           const start = origin + block.offset;
-          const played = session.play(sound, start);
-          // Made while this one plays, so that it is ready long before it is needed.
-          const next = plan.blocks[block.index + 1];
-          sound = next ? renderBlock(plan, next) : null;
           if ((await guard.race(played)).late) throw new AudioError('A10', 'the device was too busy to send on time');
+          const next = plan.blocks[block.index + 1];
+          if (next) played = queue(next, origin + next.offset);
           const shown = `Sending ${block.profile.name} at ${formatLevel(block.levelDb)}. ` +
             'Stop when the other device has finished.';
-          const wait = captureRange(session, start, block.length - session.sampleRate,
+          const wait = captureRange(session, start, block.length,
             (fraction) => this.onProgress({ message: shown, fraction: (block.offset + fraction * block.length) / plan.length }));
           try {
             await guard.race(wait.done);
@@ -402,6 +408,10 @@ export class TestRunner {
         const finished = new Promise((resolve, reject) => {
           const listener = new LinkListener({
             onResult: (result) => { results++; this.#linkResult(path, result, cost); },
+            onUnfinished: (profiles) => {
+              results++;
+              this.onResult({ test: 'LINK', path, code: null, event: null, ...describeUnfinished(profiles) });
+            },
           });
           unsubscribe = session.onCapture((block) => {
             try {
@@ -438,7 +448,7 @@ export class TestRunner {
         this.onResult({ test: 'LINK', path, code: null, event: garbled ? 'P02' : null, verdict: 'bad',
           headline: 'No frames received',
           reading: garbled ? 'Preambles were heard, but no frame could be read.'
-            : listener.locked ? 'The sender stopped before one whole block was heard.' : 'No sender was heard.',
+            : 'No sender was heard.',
           advice: 'Start listening first, then send, with the devices closer together.' });
       })));
   }
@@ -447,8 +457,8 @@ export class TestRunner {
     for (const { code, detail } of linkEvents(result)) this.log.add(code, detail);
     const { profile, levelDb, senderPath, lost } = result;
     const code = encodeReport('LINK', {
-      profile: profile.name, testBand: profile.testBand, path, senderPath, levelDb, lost,
-      rawBerPct: 100 * result.rawBer, snrMedianDb: result.snrMedianDb, snrP10Db: result.snrP10Db,
+      profile: profile.name, testBand: profile.testBand, startMissed: result.missedStart, path, senderPath, levelDb, lost,
+      rawBerPct: result.rawBer === null ? null : 100 * result.rawBer, snrMedianDb: result.snrMedianDb, snrP10Db: result.snrP10Db,
       delaySpreadMs: result.delaySpreadMs, freqOffsetHz: result.freqOffsetHz,
     });
     const title = `LINK ${profile.name}${profile.testBand ? ' test band' : ''}`;

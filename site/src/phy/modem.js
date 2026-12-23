@@ -73,14 +73,15 @@ export class ChirpFinder {
   /**
    * The best match in `signal`.
    * @param {ArrayLike<number>} signal `span` samples
-   * @returns {{at: number, rho: number}} index of the first clear arrival, and how chirp-like the strongest
-   *   is: 1 is a perfect copy, noise is about 0.3
+   * @returns {{at: number, strongest: number, rho: number}} index of the first clear arrival and of the
+   *   strongest, often the same, and how chirp-like the strongest is: 1 is a perfect copy, noise is about 0.3.
+   *   Neither arrival is always the right one to receive from: see `receive`.
    */
   find(signal) {
     const { rho, amplitude } = this.filter(signal);
     let peak = 0;
     for (let i = 1; i < amplitude.length; i++) if (amplitude[i] > amplitude[peak]) peak = i;
-    return { at: firstArrival(rho, amplitude, peak), rho: rho[peak] };
+    return { at: firstArrival(rho, amplitude, peak), strongest: peak, rho: rho[peak] };
   }
 
   /**
@@ -95,7 +96,7 @@ export class ChirpFinder {
       if (rho[i] < minRho) continue;
       let peak = i;
       for (let k = i; k < Math.min(this.length, i + CHIRP_LENGTH / 2); k++) if (amplitude[k] > amplitude[peak]) peak = k;
-      found.push({ at: firstArrival(rho, amplitude, peak), rho: rho[peak] });
+      found.push({ at: firstArrival(rho, amplitude, peak), strongest: peak, rho: rho[peak] });
       i = peak + CHIRP_LENGTH;
     }
     return found;
@@ -195,58 +196,103 @@ export function demodulate(signal, at, profile) {
   return { frame: decodeBits(soft, profile), energy, halves, soft };
 }
 
+/**
+ * Receives from the strongest arrival and, if that fails, from the first. With one strong reflection only the
+ * strongest works; with many small ones the first is often better.
+ * @param {ArrayLike<number>} signal
+ * @param {{at: number, strongest: number}} found from ChirpFinder, as indices into `signal`
+ * @param {Profile} profile
+ * @param {(frame: Uint8Array) => any} accept gives something truthy for a valid frame
+ * @returns {{at: number, received: ReturnType<typeof demodulate>, accepted: any}} if neither was accepted,
+ *   the one from the strongest arrival
+ */
+export function receive(signal, found, profile, accept) {
+  let result = null;
+  for (const at of new Set([found.strongest, found.at])) {
+    const received = demodulate(signal, at, profile);
+    const accepted = accept(received.frame);
+    if (accepted || !result) result = { at, received, accepted };
+    if (accepted) break;
+  }
+  return result;
+}
+
 // ---- Measuring (section 5.3) -------------------------------------------------------
 
 const WINDOW = 1024;
 /** Noise is measured this far outside the band, on both sides: echoes of the tones cannot reach there. */
 const BESIDE_HZ = [500, 1000];
 const HANN = Float64Array.from({ length: WINDOW }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / WINDOW));
+const BIN_HZ = SAMPLE_RATE / WINDOW;
+/** Never less than the noise of 16-bit samples, so a gated microphone cannot give a huge ratio. */
+const LEAST_NOISE = 1e-11;
 
-/** Sum of |FFT|^2 from f0 to f1, and the number of bins. */
-function binSum(re, im, f0, f1) {
-  let sum = 0;
-  let count = 0;
-  for (let k = Math.ceil((f0 * WINDOW) / SAMPLE_RATE); (k * SAMPLE_RATE) / WINDOW <= f1; k++) {
-    sum += re[k] * re[k] + im[k] * im[k];
-    count++;
-  }
-  return { sum, count };
+/** |FFT|^2 of one window, for the bins from f0 to f1. */
+function binPowers(re, im, f0, f1) {
+  const out = [];
+  for (let k = Math.ceil(f0 / BIN_HZ); k * BIN_HZ <= f1; k++) out.push(re[k] * re[k] + im[k] * im[k]);
+  return out;
 }
 
+function windowed(signal, from) {
+  const re = Float64Array.from(HANN, (w, i) => w * signal[from + i]);
+  const im = new Float64Array(WINDOW);
+  fft(re, im);
+  return [re, im];
+}
+
+const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length;
+
+/** Mean of noise from its middle value, so that one foreign tone among the bins does not count. */
+function typicalPower(values) {
+  const n = values.length;
+  const middle = n >> 1;
+  let expected = 0; // of the middle one of n exponentially distributed values with mean 1
+  for (let i = n - middle; i <= n; i++) expected += 1 / i;
+  return [...values].sort((a, b) => a - b)[middle] / expected;
+}
+
+// White noise of variance v gives v * sum(w^2) in each bin, and has v / (rate / 2) per Hz.
+const perHz = (binPower) => binPower / (0.375 * WINDOW) / (SAMPLE_RATE / 2);
+
 /** Noise power per Hz close to the band while the data plays, as mean square. */
-function noiseDensity(signal, at, { low, high, frameLength }) {
-  let sum = 0;
-  let count = 0;
+function noiseBeside(signal, at, { low, high, frameLength }) {
+  const powers = [];
   for (let from = at + CHIRP_LENGTH; from + WINDOW <= at + frameLength; from += WINDOW / 2) {
-    const re = Float64Array.from(HANN, (w, i) => w * signal[from + i]);
-    const im = new Float64Array(WINDOW);
-    fft(re, im);
-    for (const [f0, f1] of [[low - BESIDE_HZ[1], low - BESIDE_HZ[0]], [high + BESIDE_HZ[0], high + BESIDE_HZ[1]]]) {
-      const bins = binSum(re, im, f0, f1);
-      sum += bins.sum;
-      count += bins.count;
-    }
+    const bins = windowed(signal, from);
+    powers.push(typicalPower(binPowers(...bins, low - BESIDE_HZ[1], low - BESIDE_HZ[0])),
+      typicalPower(binPowers(...bins, high + BESIDE_HZ[0], high + BESIDE_HZ[1])));
   }
-  // White noise of variance v gives v * sum(w^2) in each bin, and has v / (rate / 2) per Hz.
-  return sum / count / (0.375 * WINDOW) / (SAMPLE_RATE / 2);
+  return perHz(mean(powers));
 }
 
 /**
+ * Noise power in the profile's band while nobody sends.
+ * @param {ArrayLike<number>} silence at least 1024 samples
+ * @param {Profile} profile
+ */
+export function bandNoise(silence, { low, high }) {
+  const powers = [];
+  for (let from = 0; from + WINDOW <= silence.length; from += WINDOW / 2) {
+    powers.push(mean(binPowers(...windowed(silence, from), low, high)));
+  }
+  return perHz(mean(powers)) * (high - low);
+}
+
+/**
+ * Everything about one received frame except what depends on which noise is counted: see `rate`.
  * @param {ArrayLike<number>} signal
  * @param {number} at where the preamble starts
  * @param {Profile} profile
  * @param {ReturnType<typeof demodulate>} received
  * @param {Uint8Array} frame what was really sent, or the best guess: `received.frame`
- * @returns {{snrDb: number, freqOffsetHz: number, bitErrorRatio: number, delaySpreadMs: number|null}}
- *   snrDb is tone power over the noise beside the band, scaled to the band's width; at least -20. Echo is not
- *   noise here. Above about 20 dB it reads low, because the tones themselves spill a little beyond the band. bitErrorRatio is before error correction. delaySpreadMs is the energy still arriving during
- *   the guard over the power during the data: the mean delay of the echoes, up to 21 ms. Null if the
- *   signal ends before the guard does.
+ * @returns {{freqOffsetHz: number, bitErrorRatio: number, contrast: number, parts: object}}
+ *   bitErrorRatio is before error correction. contrast is the energy where the sent tones should be over that
+ *   at the other tones: 1 if they are not there at all.
  */
-export function measure(signal, at, profile, received, frame) {
+export function inspect(signal, at, profile, received, frame) {
   const { tones, symbols, symbolLength, low, high, frameLength } = profile;
   const sent = encodeTones(frame, profile);
-  const density = noiseDensity(signal, at, profile);
 
   let energy = 0;
   let crossR = 0;
@@ -258,35 +304,57 @@ export function measure(signal, at, profile, received, frame) {
     crossR += r0 * r1 + i0 * i1;
     crossI += r0 * i1 - i0 * r1;
   });
-  const noiseEnergy = density * (SAMPLE_RATE / 2) * symbolLength;
-  const envelope = symbolLength - RAMP_LENGTH; // sum of the symbol's shape
-  const tonePower = (2 * (energy / symbols - noiseEnergy)) / envelope ** 2;
-  // Never less than the noise of 16-bit samples, so a gated microphone cannot give a huge ratio.
-  const noise = Math.max(density * (high - low), 1e-11);
+  const total = received.energy.reduce((a, b) => a + b, 0);
 
   const bits = encodeBits(frame, profile);
   let wrong = 0;
   for (let i = 0; i < bits.length; i++) if ((received.soft[i] < 0 ? 1 : 0) !== bits[i]) wrong++;
 
-  let delaySpreadMs = null;
+  let guard = null;
   const end = at + frameLength;
   if (end + GUARD_LENGTH <= signal.length) {
     const re = Float64Array.from({ length: WINDOW }, (_, i) => signal[end + i]);
     const im = new Float64Array(WINDOW);
     fft(re, im);
-    const { sum, count } = binSum(re, im, low - 100, high + 100);
-    const after = (2 * sum) / WINDOW - (2 * count * density * SAMPLE_RATE) / 2; // energy over the guard
-    // Power while the data plays, averaged over the symbols' shape.
-    let during = 0;
-    for (const e of received.energy) during += e;
-    during = (2 * (during / symbols - tones * noiseEnergy)) / symbolLength ** 2;
-    delaySpreadMs = during > 0 ? Math.min(GUARD_LENGTH, Math.max(0, after / during)) / 48 : null;
+    const powers = binPowers(re, im, low - 100, high + 100);
+    guard = { energy: 2 * mean(powers) * powers.length / WINDOW, width: powers.length * BIN_HZ };
   }
-
   return {
-    snrDb: tonePower > 0.01 * noise ? 10 * Math.log10(tonePower / noise) : -20,
     freqOffsetHz: (Math.atan2(crossI, crossR) * SAMPLE_RATE) / (Math.PI * symbolLength),
     bitErrorRatio: wrong / bits.length,
-    delaySpreadMs,
+    contrast: total > energy ? (energy * (tones - 1)) / (total - energy) : 1,
+    parts: { profile, sent: energy / symbols, total: total / symbols, noise: noiseBeside(signal, at, profile) * (high - low), guard },
   };
+}
+
+/**
+ * SNR and delay spread of an inspected frame.
+ * @param {ReturnType<typeof inspect>["parts"]} parts
+ * @param {number} [silentNoise] from `bandNoise`, if known. The louder of this and the noise beside the band
+ *   counts: noise inside the band cannot be told from echo while a frame plays.
+ * @returns {{snrDb: number, delaySpreadMs: number|null}}
+ *   snrDb is tone power over noise across the band; at least -20. Echo is not noise here. Above about 20 dB it
+ *   reads low, because the tones themselves spill a little beyond the band. delaySpreadMs is the energy still
+ *   arriving during the guard over the power during the data: the mean delay of the echoes, up to 21 ms. Null
+ *   if the signal ended before the guard did.
+ */
+export function rate({ profile, sent, total, noise, guard }, silentNoise = 0) {
+  const { tones, symbolLength, low, high } = profile;
+  const counted = Math.max(noise, silentNoise, LEAST_NOISE);
+  const perTone = (counted / (high - low)) * (SAMPLE_RATE / 2) * symbolLength; // noise energy in one cell
+  const tonePower = (2 * (sent - perTone)) / (symbolLength - RAMP_LENGTH) ** 2; // sum of the symbol's shape
+  let delaySpreadMs = null;
+  if (guard) {
+    const after = guard.energy - ((counted * guard.width) / (high - low)) * GUARD_LENGTH;
+    // Power while the data plays, averaged over the symbols' shape.
+    const during = (2 * (total - tones * perTone)) / symbolLength ** 2;
+    if (during > 0) delaySpreadMs = Math.min(GUARD_LENGTH, Math.max(0, after / during)) / (SAMPLE_RATE / 1000);
+  }
+  return { snrDb: tonePower > 0.01 * counted ? 10 * Math.log10(tonePower / counted) : -20, delaySpreadMs };
+}
+
+/** `inspect` and `rate` together, for a frame on its own. */
+export function measure(signal, at, profile, received, frame) {
+  const { parts, ...values } = inspect(signal, at, profile, received, frame);
+  return { ...values, ...rate(parts) };
 }

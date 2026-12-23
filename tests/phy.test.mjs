@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { FRAME_TYPE, OPEN_SESSION, packFrame, unpackFrame } from '../site/src/link/frame.js';
 import { crc16, decodeBits, encodeBits, encodeTones } from '../site/src/phy/coding.js';
 import { spectrumDb } from '../site/src/diag/spectrum.js';
-import { ChirpFinder, demodulate, measure, modulate } from '../site/src/phy/modem.js';
+import { ChirpFinder, demodulate, measure, modulate, receive as receiveFrame } from '../site/src/phy/modem.js';
 import { PROFILES, TEST_BAND_PROFILES, toneHz } from '../site/src/phy/profiles.js';
 import { ROOMS, addNoise, makeRandom, throughRoom } from '../tools/channel.mjs';
 
@@ -132,6 +132,37 @@ test('every profile, also in the test band, gets through a quiet room', () => {
       assert.equal(r.bitErrorRatio, 0);
     }
   }
+});
+
+test('one reflection stronger than the direct sound does no harm', () => {
+  const random = makeRandom(10);
+  for (const p of PROFILES) {
+    const finder = new ChirpFinder(p, 961);
+    let lost = 0;
+    for (let i = 0; i < 20; i++) {
+      const frames = [randomFrame(random), randomFrame(random)];
+      const sent = new Float32Array(2 * p.slotLength + 2000);
+      frames.forEach((f, k) => sent.set(modulate(f, p), k * p.slotLength));
+      const heard = addNoise(throughRoom(sent, ROOMS.bounce, random), 20, random);
+      const from = p.slotLength - 480;
+      const { at, strongest } = finder.find(heard.subarray(from, from + finder.span));
+      const { accepted } = receiveFrame(heard, { at: from + at, strongest: from + strongest }, p,
+        (frame) => frame.every((b, k) => b === frames[1][k]));
+      if (!accepted) lost++;
+    }
+    assert.ok(lost <= 1, `${p.name}: ${lost} of 20 lost`);
+  }
+});
+
+test('a steady tone beside the band hardly changes the SNR', () => {
+  const random = makeRandom(11);
+  const frame = randomFrame(random);
+  const signal = new Float32Array(W.slotLength);
+  signal.set(modulate(frame, W, -24));
+  const clean = addNoise(signal, 34, random);
+  const snr = (heard) => measure(heard, 0, W, demodulate(heard, 0, W), frame).snrDb;
+  const whistle = clean.map((v, i) => v + 0.03 * Math.sin((2 * Math.PI * 15734 * i) / 48000));
+  assert.ok(Math.abs(snr(whistle) - snr(clean)) < 1.5, `${snr(whistle)} against ${snr(clean)}`);
 });
 
 test('measured SNR is right with and without echo, and does not count echo as noise', () => {

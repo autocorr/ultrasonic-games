@@ -12,6 +12,8 @@ export const ROOMS = {
   near: { directDb: 6, t60: 0.2 },
   room: { directDb: 0, t60: 0.25 },
   hard: { directDb: -5, t60: 0.35 },
+  /** One reflection stronger than the direct sound, as when a phone faces away from the other. */
+  bounce: { directDb: 6, t60: 0.2, bounceDb: 5, bounceMs: 5 },
 };
 
 /** Uniform numbers in [0, 1). */
@@ -27,6 +29,14 @@ export function makeRandom(seed) {
 
 export const gaussian = (random) => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
 
+/** Quick noise for long recordings: sample `i` of a gaussian sequence that repeats only after minutes. */
+export function noiseTable(seed) {
+  const random = makeRandom(seed);
+  // Two loops whose lengths share no factor.
+  const [a, b] = [65521, 32749].map((length) => Float32Array.from({ length }, () => gaussian(random) / Math.SQRT2));
+  return (i) => a[i % a.length] + b[i % b.length];
+}
+
 /**
  * Direct sound plus decaying noise-like echoes. With `speed`, the direct path and three groups of echoes each
  * get their own Doppler shift, as from a phone moving at that speed.
@@ -36,7 +46,15 @@ export const gaussian = (random) => Math.sqrt(-2 * Math.log(1 - random())) * Mat
  * @param {{speed?: number, extra?: number}} [options] extra: samples added at the end; at most 0.6 * t60 is used
  * @returns {Float64Array}
  */
-export function throughRoom(signal, { directDb, t60 }, random, { speed = 0, extra = 0 } = {}) {
+export function throughRoom(signal, { directDb, t60, bounceDb, bounceMs }, random, { speed = 0, extra = 0 } = {}) {
+  if (bounceMs) {
+    // The reflection reaches the other phone with its own small echoes, like the direct sound.
+    const direct = throughRoom(signal, { directDb, t60 }, random, { speed, extra });
+    const late = new Float32Array(signal.length);
+    late.set(signal.subarray(0, signal.length - Math.round((bounceMs * RATE) / 1000)), Math.round((bounceMs * RATE) / 1000));
+    const loud = 10 ** (bounceDb / 20);
+    return throughRoom(late, { directDb, t60 }, random, { speed, extra }).map((v, i) => (v * loud + direct[i]) / Math.hypot(1, loud));
+  }
   const tail = Math.floor(0.6 * t60 * RATE);
   let size = 1;
   while (size < signal.length + tail) size *= 2;

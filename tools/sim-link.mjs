@@ -7,7 +7,7 @@
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { ChirpFinder, demodulate, measure, modulate } from "../site/src/phy/modem.js";
+import { ChirpFinder, measure, modulate, receive } from "../site/src/phy/modem.js";
 import { PROFILES } from "../site/src/phy/profiles.js";
 import { ROOMS, addNoise, makeRandom, throughRoom } from "./channel.mjs";
 
@@ -23,7 +23,7 @@ function simulate({ profile: id, room, speed, trials, seed }) {
   const totals = SNRS.map(() => ({ lost: 0, raw: 0, snr: [], spread: [], offset: [], timing: [], micros: 0 }));
   for (let t = 0; t < trials; t++) {
     const frames = [0, 1].map(() => Uint8Array.from({ length: 7 }, () => 256 * random()));
-    const sent = new Float32Array(LEAD + 2 * profile.slotLength);
+    const sent = new Float32Array(LEAD + 2 * profile.slotLength + SEARCH);
     frames.forEach((frame, i) => sent.set(modulate(frame, profile), LEAD + i * profile.slotLength));
     const clean = throughRoom(sent, ROOMS[room], random, { speed });
     const expected = LEAD + profile.slotLength;
@@ -31,13 +31,12 @@ function simulate({ profile: id, room, speed, trials, seed }) {
       const heard = addNoise(clean, snrDb, random);
       const from = expected - SEARCH;
       const start = process.hrtime.bigint();
-      const { at } = finder.find(heard.subarray(from, from + finder.span));
-      // The end may be cut by a late arrival; a real receiver would have more samples.
-      const arrival = Math.min(from + at, heard.length - profile.frameLength);
-      const received = demodulate(heard, arrival, profile);
+      const found = finder.find(heard.subarray(from, from + finder.span));
+      const { at: arrival, received, accepted } = receive(heard, { at: from + found.at, strongest: from + found.strongest },
+        profile, (frame) => frame.every((b, k) => b === frames[1][k]));
       totals[i].micros += Number(process.hrtime.bigint() - start) / 1000;
       const result = measure(heard, arrival, profile, received, frames[1]);
-      if (!received.frame.every((b, k) => b === frames[1][k])) totals[i].lost++;
+      if (!accepted) totals[i].lost++;
       totals[i].raw += result.bitErrorRatio;
       totals[i].snr.push(result.snrDb);
       totals[i].timing.push(Math.abs(arrival - expected));
@@ -52,7 +51,7 @@ if (!isMainThread) {
   parentPort.on("message", (job) => parentPort.postMessage({ job, totals: simulate(job) }));
 } else if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const trials = Number(process.argv[2] ?? 100);
-  const rooms = (process.argv[3] ?? "near,room,hard").split(",");
+  const rooms = (process.argv[3] ?? "near,room,hard,bounce").split(",");
   const names = (process.argv[4] ?? "N,R,W").split(",");
   const CHUNK = 25;
   const jobs = [];

@@ -10,7 +10,7 @@ we did. If work here shows the contract is wrong, change the architecture first 
 | Design documents | Revised 2026-12-23 with the decisions below | |
 | M0 Scaffold | Published 2026-12-23 | Airplane-mode check on a phone |
 | M1 Audio probe | Built; tested only in Node and headless Firefox | Gate 1 on real phones |
-| M2 Physical layer | Built 2026-12-23; tested only in Node and headless Firefox | Gate 2 on real phones |
+| M2 Physical layer | Built and audited 2026-12-23; tested only in Node and headless Firefox | Gate 2 on real phones |
 | M3 Link and session | Not started | Gate 2 |
 | M4 Falling blocks, solo | Not started | M0 |
 | M5 Versus | Not started | M3, M4 |
@@ -101,11 +101,13 @@ N, R and W used 250 frames per cell, so 0 means below about 1.2%. The rejected w
 
 Repeated with the production modem at 48 kHz (`node tools/sim-link.mjs 250`), same rooms and units:
 
-| Profile | near, 0 dB | room, 3 dB | room, 6 dB | room, 20 dB | hard, 20 dB |
-|---|---|---|---|---|---|
-| **N** | 8.4 / 12.0 | 23.6 / 23.2 | 6.0 / 6.4 | 0.4 / 0.4 | 98.4 / 98.8 |
-| **R** | 0.8 / 0 | 0 / 0.4 | 0 / 0 | 0 / 0 | 84.4 / 86.8 |
-| **W** | 0 / 0.4 | 0.8 / 0.4 | 0 / 0 | 0 / 0 | 79.2 / 84.4 |
+| Profile | near, 0 dB | room, 3 dB | room, 6 dB | room, 20 dB | hard, 20 dB | bounce, 3 dB | bounce, 20 dB |
+|---|---|---|---|---|---|---|---|
+| **N** | 11.2 / 13.2 | 23.2 / 22.8 | 6.4 / 6.8 | 1.6 / 0 | 98.4 / 99.2 | 7.2 / 11.6 | 0 / 0 |
+| **R** | 0 / 0 | 0.8 / 0.8 | 0.4 / 0 | 0 / 0 | 85.6 / 88.4 | 0 / 0 | 0 / 0 |
+| **W** | 0.4 / 0.4 | 1.2 / 0.4 | 0.8 / 0.4 | 0 / 0 | 77.2 / 81.6 | 0.4 / 0.8 | 0 / 0 |
+
+*bounce* is *near* plus one reflection 5 ms later and 5 dB louder than the direct sound, as when a phone faces away.
 
 Conclusions from the first model, which the second bears out:
 
@@ -150,7 +152,8 @@ Conclusions from the first model, which the second bears out:
 - [x] `LINK` test with level search
 
 > **Gate 2: which profile?** Run `LINK` both ways at 0.3, 1 and 2 m, in a quiet and a noisy place. One run covers all profiles.
-> Start the listening phone first. Note which phone sent, the distance and both media volumes: the codes do not hold them.
+> Start the listening phone first, and restart it for every run. One block is a small sample: a profile that really loses 8%
+> still passes one time in four, so repeat close results. Run `ENV` on the listening phone too. Note which phone sent, the distance and both media volumes: the codes do not hold them.
 > - *Pass:* under 5% loss at 1 m both ways. Choose the narrowest profile that passes, then the fastest.
 > - *Volume:* record the lowest passing level at each distance, and use it to correct the target SNRs.
 
@@ -218,6 +221,24 @@ distance, place, the site version shown on the page, and each report code, plus 
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
 
+### 2026-12-23: M2 audit and fixes
+A cold-start auditor found no false passes, but found failure codes that were wrong. All reproduced, fixed, and now tested:
+- The receiver timed itself on the first arrival, so one stronger reflection lost up to 100% of frames. It now tries the
+  strongest arrival, then the first. The simulator had no such room; *bounce* was added.
+- Skipped audio over 50 ms, or a sender stopped or restarted, was reported as a failed link. The listener now finds the sender
+  again, and a search that was cut short gives a message and no code.
+- N could get no report at all when it was the weakest. It now gets one.
+- Noise inside the band was reported as echo. It is now measured in the silence after each block. A whistle beside the band
+  no longer lowers W's SNR.
+- New `LINK` code format `B`: marks levels that were not measured, and SNRs go down to −10 dB. Format `A` still decodes.
+- W's target SNR is now 6 dB: the same signal as R's 8 dB, counted over a wider band.
+
+**Codes made with site version `1727557f` (format `A`):** passes stand, though the level may be too high if listening began late.
+Discard failures below 0 dB. Treat failures at 0 dB as unproven.
+
+Known limits: SNR reads low above about 20 dB; noise suppression that mutes silence can raise it by about 10 dB; an uneven
+response shifts the frequency offset, for N by up to 16 Hz; rooms like *hard* defeat every profile.
+
 ### 2026-12-23: M2 modem and `LINK`
 - Built `site/src/phy/`, `site/src/link/frame.js`, the `LINK` sender and listener, `tools/channel.mjs` and `tools/sim-link.mjs`.
   Started before Gate 1 closed, because an iPhone problem would more likely change the band or audio path than this code.
@@ -229,7 +250,7 @@ Newest first. Each entry records what changed, what was verified and how, and wh
 - Verified: coding matches vectors from a separate Python implementation and published CRC values; loss is close to the first
   model's; measured SNR is within about 1 dB up to 10 dB in *near* and *room*; the listener follows a sender through
   200 ppm clock error, echo, skipped audio and early stops; 32 s of pure noise gives no false sender; headless Firefox
-  sends, and decodes a run played to its microphone. **No real phone has run it, and nobody independent has reviewed it.**
+  sends, and decodes a run played to its microphone. **No real phone has run it.**
 - Path 3 hearing nothing in `LOOP` no longer raises `A07` or asks for more volume.
 
 ### 2026-12-23: First distance readings
