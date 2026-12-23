@@ -168,7 +168,7 @@ A frame is a preamble, then data symbols, then a silent guard. All lengths are s
 - Tone `k` is at `bandLow + (k + 0.5) × spacing`.
 - The preamble is 1024 samples: a constant-amplitude linear chirp rising across the profile's band.
 - The guard is 1024 samples (21.3 ms). It absorbs reverberation, propagation and timing error.
-- Each symbol has 32-sample raised-cosine ramps at both ends.
+- The preamble and each symbol have 32-sample raised-cosine ramps at both ends, so that they do not click.
 - Everyone in a session must use the same profile. It is chosen in the UI and is not negotiated.
 - **Test band T** moves a profile down so its band starts at 6 kHz. It is audible, and only
   diagnostics uses it, to separate modem faults from hardware that cannot pass high frequencies.
@@ -190,7 +190,13 @@ soft-decision Viterbi decoder. A frame is accepted only if its CRC passes.
 ### 5.3 Measurements
 
 For every decode attempt the PHY reports the arrival sample, SNR, frequency offset, corrected-bit
-ratio, delay spread, and result (ok, or CRC failure). SNR is tone power over noise in the profile's band.
+ratio, delay spread, and result (ok, or CRC failure).
+
+- **SNR** is tone power over noise, with the noise counted across the profile's band. The noise is measured while
+  the data plays, 500–1000 Hz outside both edges of the band, so echo does not count as noise and more volume
+  always raises the SNR. Above about 20 dB it reads low, because the tones spill slightly past the band.
+- **Delay spread** is the energy arriving during the guard over the average power during the data: the mean
+  delay of the echoes. It cannot exceed the guard, 21 ms.
 
 ## 6. Link layer
 
@@ -226,7 +232,7 @@ sample `x − D`. `D` is measured with three chirps when audio starts and checke
 | 16 | `crc` | CRC-16, polynomial 0x1021, no reflection, no final XOR, over the first 40 bits |
 
 The CRC's initial value is the session ID, so frames from another group fail the check without
-spending airtime on an address. `BEACON` uses 0xFFFF so that anyone can read it. Session ID 0xFFFF is
+spending airtime on an address. `BEACON` and `DIAG` use 0xFFFF so that anyone can read them. Session ID 0xFFFF is
 not allowed.
 
 | Type | Name | Body (bits) |
@@ -238,7 +244,7 @@ not allowed.
 | 4 | `START` | match number 8, countdown 4, roster mask 6, game ID 4, options 8, reserved 2 |
 | 5 | `GAME` | phase 2, heard mask 6, game state 24 |
 | 6 | `LEAVE` | reason 4, reserved 28 |
-| 7 | `DIAG` | sequence 12, heard mask 6, test pattern 14 |
+| 7 | `DIAG` | sequence 12, heard mask 6 (in `LINK`: run description, section 9.3), test pattern 14 |
 
 - Mask bit `i` (least significant is 0) means player `i`. A heard mask lists players decoded in the last cycle.
 - `GRANT` result: 0 accepted, 1 full, 2 version mismatch, 3 match in progress.
@@ -390,10 +396,11 @@ characters or piece colours. Pages must not describe a game by naming a commerci
 |---|---|---|
 | 1 `ENV` | 1 | Browser features and actual audio settings |
 | 2 `LOOP` | 1 | Tone sweep heard by the same phone, noise floor, loopback delay; run per audio path |
-| 3 `LINK` | 2 | 64 `DIAG` frames one way: loss, SNR, echo |
+| 3 `LINK` | 2 | 64 `DIAG` frames one way per profile and level: loss, SNR, echo |
 | 4 `NET` | 2–6 | Full slot schedule for 60 s: loss per peer, timing, latency |
 
-`LOOP` and `LINK` start at −24 dB and rise in 6 dB steps, stopping at the first level that passes or at 0 dB.
+`LOOP` and `LINK` start at −24 dB and rise in 6 dB steps, up to the first level that passes or to 0 dB.
+The `LINK` sender gets no answer, so it plays every level until someone stops it.
 `LOOP` also stops if the microphone clips twice at one level. The report gives the last level used. `LOOP`
 passes when every tone from 17.5 to 19.5 kHz reaches 12 dB and the delay is confirmed; `LINK` passes when fewer than 5% of frames are lost.
 
@@ -425,7 +432,7 @@ character first, limited to 0–1022, and `ZZ` means not measured. Feature field
 |---|---|
 | `ENV` | OS; browser engine; browser major version (2 characters); features A; features B; context rate; microphone rate; base latency (10 ms); output latency (10 ms) |
 | `LOOP` | audio path; transmit level (−3 dB); SNR at 15, 16, 17, 17.5, 18, 18.5, 19, 19.5 and 20 kHz (3 dB each); loopback delay (20 ms); delay variation (1 ms); noise floor (−4 dBFS); clipped samples (0 none, 1 some) |
-| `LINK` | profile; audio path; transmit level (−3 dB); frames lost of 64 (2 characters); raw bit errors (1%); median SNR (2 dB); 10th-percentile SNR (2 dB); delay spread (2 ms); size of the frequency offset, without its sign (5 Hz) |
+| `LINK` | profile; audio paths (the listener's plus 4 × the sender's); transmit level (−3 dB); frames lost of 64 (2 characters); raw bit errors (1%); median SNR (2 dB); 10th-percentile SNR (2 dB); delay spread (2 ms); size of the frequency offset, without its sign (5 Hz) |
 | `NET` | profile; own slot; players; loss from each of slots 0–5 (4%); worst transmit timing error (1 ms); latency median and 95th percentile (100 ms each); recalibrations; underruns |
 
 | Enumerated field | Values |
@@ -439,8 +446,8 @@ character first, limited to 0–1022, and `ZZ` means not measured. Feature field
 
 ### 9.2 Event codes
 
-`P01` is raised when the noise floor is above −60 dBFS † and `LOOP` does not pass. `A07` and `P03` are
-raised by `LOOP` only after the 0 dB level has failed.
+`P02` is raised by `LINK` when preambles arrive but frames fail although the SNR reaches its target. `P01` is raised when the noise floor is above −60 dBFS † and `LOOP` does not pass. `A07` and `P03` are
+raised only after the 0 dB level has failed, and `A07` never on path 3, where the phone's own sound is removed.
 
 Codes are stable: a retired code is never reused. The log shows a count, such as `A07x3`.
 
@@ -461,3 +468,23 @@ Codes are stable: a retired code is never reused. The log shows a count, such as
 | `A08` | Loopback delay changed | `G01` | Match started late |
 | `A09` | Microphone clipping | `G02` | Phones reported different results |
 | `A10` | Audio underrun | | |
+
+### 9.3 The `LINK` run
+
+One phone sends and one listens. The listener is told nothing: every frame says where in the run it belongs.
+
+- A run has one **block** for each level and chosen profile: all profiles at −24 dB in the order N, R, W, then all
+  at −18 dB, and so on. A block is 64 frames in consecutive slots, then 0.5 s of silence.
+- `DIAG` fields, with sender 0 and cycle `n mod 4` for frame `n` of a block:
+  - *sequence*: `64 × s + n`, where the transmit level is `−3 × s` dB
+  - *run description*: bits 0–2 are the profiles in the run (N, R, W), bit 3 is test band T, and bits 4–5 are the
+    sender's audio path
+  - *test pattern*: the top 14 bits of the low 32 bits of `(64 × sequence + run description) × 0x9E3779B1`
+- The listener searches for every profile in both bands. The first frame it decodes gives the schedule, and
+  every good frame corrects the timing. It then goes back to the start of that block, so earlier losses count.
+- A block counts only if it was heard from its start. After three failures in a row the search widens from
+  ±10 ms to ±50 ms, in case a phone skipped some audio.
+- Raw bit errors and both SNRs cover all 64 frames, since the listener knows what was sent. Delay spread and
+  frequency offset are medians over the good frames.
+- The listener ends once each profile has passed, the run is over, or three blocks in a row bring nothing. It
+  then gives one report per profile, for the first level that passed or the last level heard.

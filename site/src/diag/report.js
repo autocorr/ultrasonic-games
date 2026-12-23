@@ -36,6 +36,8 @@ const mask = (bits) => ({ kind: "mask", bits: bits.map(([key, label]) => ({ key,
 const RATES = ["other", 48000, 44100, 16000, 24000, 96000];
 const PROFILE = { kind: "profile", names: ["N", "R", "W"] };
 const PATH = int("path", "Audio path", 0, 3);
+/** LINK sends both paths in one character: the listener's plus 4 times the sender's. */
+const PATHS = { kind: "paths" };
 /** Transmit level: 0 dB is the loudest the app may send, -30 dB the quietest (section 4.1). */
 const LEVEL = num("levelDb", "Transmit level", -3, "dB", { min: -30, max: 0 });
 
@@ -73,7 +75,7 @@ const SCHEMA = {
     number: 3,
     fields: [
       PROFILE,
-      PATH,
+      PATHS,
       LEVEL,
       wide("lost", "Frames lost of 64", 64),
       num("rawBerPct", "Raw bit errors", 1, "%"),
@@ -101,7 +103,7 @@ const SCHEMA = {
 };
 const widthOf = (f) => (f.kind === "wide" ? 2 : 1);
 const keysOf = (f) => (f.kind === "mask" ? f.bits.map((b) => b.key)
-  : f.kind === "profile" ? ["profile", "testBand"] : [f.key]);
+  : f.kind === "profile" ? ["profile", "testBand"] : f.kind === "paths" ? ["path", "senderPath"] : [f.key]);
 /** Total characters in a code for a test: test, version, fields, two check characters. */
 const lengthOf = (spec) => 4 + spec.fields.reduce((n, f) => n + widthOf(f), 0);
 
@@ -152,6 +154,10 @@ function encodeField(f, values) {
     const p = f.names.indexOf(profile);
     if (p < 0) throw new ReportError(`profile: ${JSON.stringify(profile)} is not one of ${f.names.join(", ")}`);
     return [p + (testBand ? 8 : 0)];
+  }
+  if (f.kind === "paths") {
+    if (missing(values.path) && missing(values.senderPath)) return [UNMEASURED];
+    return [integerIn(values.path, 0, 3, "path") + 4 * integerIn(values.senderPath, 0, 3, "senderPath")];
   }
 
   let v = values[f.key];
@@ -248,6 +254,12 @@ function decodeField(f, symbols, out) {
     if ((s & 7) >= f.names.length || s >= 16) invalid("Profile");
     add("profile", "Profile", f.names[s & 7]);
     add("testBand", "Test band T", Boolean(s & 8));
+    return;
+  }
+  if (f.kind === "paths") {
+    if (s >= 16 && s !== UNMEASURED) invalid("Audio paths");
+    add("path", "Audio path", s === UNMEASURED ? null : s & 3);
+    add("senderPath", "Sender's audio path", s === UNMEASURED ? null : s >> 2);
     return;
   }
 

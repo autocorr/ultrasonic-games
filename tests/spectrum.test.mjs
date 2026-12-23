@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fft, spectrumDb } from '../site/src/diag/spectrum.js';
+import { spectrumDb } from '../site/src/diag/spectrum.js';
+import { fft } from '../site/src/phy/fft.js';
 
 test('a full-scale sine reads 0 dB at its frequency and little elsewhere', () => {
   const x = Float32Array.from({ length: 4096 }, (_, i) => Math.sin((2 * Math.PI * 18000 * i) / 48000));

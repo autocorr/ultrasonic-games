@@ -14,7 +14,7 @@ const SAMPLES = {
     noiseFloorDbfs: -84, clipped: false,
   },
   LINK: {
-    profile: "R", testBand: true, path: 1, levelDb: -12, lost: 40, rawBerPct: 3, snrMedianDb: 24, snrP10Db: 18,
+    profile: "R", testBand: true, path: 1, senderPath: 0, levelDb: -12, lost: 40, rawBerPct: 3, snrMedianDb: 24, snrP10Db: 18,
     delaySpreadMs: 6, freqOffsetHz: 15,
   },
   NET: {
@@ -186,6 +186,18 @@ test("values beyond the range are limited and marked", () => {
 });
 const pick = (f) => [f.value, f.bound];
 
+test("LINK carries the audio paths of both devices", () => {
+  for (let path = 0; path < 4; path++) {
+    for (let senderPath = 0; senderPath < 4; senderPath++) {
+      const code = encodeReport("LINK", { path, senderPath });
+      assert.equal(code[3], ALPHABET[path + 4 * senderPath]);
+      const { values } = decodeReport(code);
+      assert.deepEqual([values.path, values.senderPath], [path, senderPath]);
+    }
+  }
+  assert.equal(decodeReport(encodeReport("LINK", {})).values.senderPath, null);
+});
+
 test("two-character and enumerated fields at their limits", () => {
   const read = (name, values) => decodeReport(encodeReport(name, values)).values;
   for (const version of [0, 31, 32, 1022]) assert.equal(read("ENV", { version }).version, version);
@@ -209,7 +221,7 @@ test("two-character and enumerated fields at their limits", () => {
 test("the encoder refuses values that would decode to something else", () => {
   const bad = [
     ["NOPE", {}], ["ENV", { version: 1023 }], ["ENV", { version: 17.5 }], ["ENV", { os: "beos" }],
-    ["LINK", { lost: 65 }], ["LINK", { path: 4 }], ["LINK", { profile: "Q" }],
+    ["LINK", { lost: 65 }], ["LINK", { path: 4, senderPath: 0 }], ["LINK", { path: 1 }], ["LINK", { path: 1, senderPath: 4 }], ["LINK", { profile: "Q" }],
     ["LOOP", { snrDb: [1, 2, 3] }], ["LOOP", { delayMs: "180" }], ["LOOP", { levelDb: 3 }], ["LINK", { levelDb: -33 }],
     ["LOOP", { level: -18 }], ["ENV", { snrDb: null }], ["NET", { testband: true }], ["NET", { slot: 6 }],
   ];

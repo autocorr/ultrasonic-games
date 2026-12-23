@@ -21,6 +21,7 @@ npm run smoke            # run the real pages in headless Firefox, silently (abo
 npm run serve            # http://localhost:8080/  (add -- --port N to change)
 npm run precache         # regenerate site/precache.js
 npm run decode -- CODE   # read a diagnostics report code
+node tools/sim-link.mjs  # frame loss of the modem in simulated rooms
 ```
 
 The smoke test needs Firefox. It feeds each page its own output as a simulated microphone, so it checks the

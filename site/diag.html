@@ -24,6 +24,8 @@
     details[open] > summary::before { content: "\2212"; }
     summary::-webkit-details-marker { display: none; }
     label { display: block; font-weight: 600; }
+    label.check { display: flex; align-items: center; gap: calc(var(--space) / 2); min-height: 48px; }
+    label.check input { width: 1.5rem; height: 1.5rem; }
     label select { display: block; width: 100%; margin-top: 0.25rem; }
     .fields { display: grid; gap: calc(var(--space) / 2); grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); margin-bottom: var(--space); }
     canvas { display: block; width: 100%; height: 200px; margin-bottom: calc(var(--space) / 2); }
@@ -55,7 +57,7 @@
     <section class="panel" aria-labelledby="run-title">
       <h2 id="run-title">Test this device</h2>
       <ul>
-        <li><strong>Test one device at a time</strong>, with the others silent. They would hear each other.</li>
+        <li><strong>Test one device at a time</strong>, with the others silent. They would hear each other. Only LINK, below, uses two.</li>
         <li>Set the <strong>media volume to about half</strong>, with nothing plugged in.</li>
         <li>Each test starts quietly and gets louder only if needed. Each time, expect three short chirps, very high tones, then three more chirps.</li>
         <li>The high tones may bother children and pets.</li>
@@ -86,11 +88,35 @@
         <button id="run-env">Run ENV</button>
       </p>
       <p class="muted">Choose one level to compare the same level on several phones.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="link-title">
+      <h2 id="link-title">LINK: test two devices</h2>
+      <ol>
+        <li>On one device, tap <strong>Listen for LINK</strong>. It needs no settings.</li>
+        <li>Then, on the other, tap <strong>Send LINK</strong>. Keep the media volume at about half.</li>
+        <li>When the listening device has finished, tap Stop on the sending one. The codes are on the listening device.</li>
+        <li>Swap the two and repeat: the two directions can differ.</li>
+      </ol>
+      <p>The sound is a fast, very high buzz, and gets louder in steps. A good link takes about a minute, a poor one up to four.</p>
       <p class="row">
-        <button disabled>LINK</button>
-        <button disabled>NET</button>
-        <span class="muted">Between phones: not available yet.</span>
+        <button id="link-listen" class="btn-primary">Listen for LINK</button>
+        <button id="link-send" class="btn-primary">Send LINK</button>
       </p>
+      <details>
+        <summary>Sender settings</summary>
+        <div class="fields">
+          <label>Profiles <select id="link-profiles">
+            <option value="012">N, R and W</option>
+            <option value="0">N: narrow</option>
+            <option value="1">R: robust</option>
+            <option value="2">W: wide</option>
+          </select></label>
+        </div>
+        <label class="check"><input id="link-band" type="checkbox"> Test band T: clearly audible, for finding faults</label>
+        <p class="muted">Both devices use the audio path chosen under Single tests.</p>
+      </details>
+      <p class="muted">NET, for all devices together, is not available yet.</p>
     </section>
 
     <section class="panel" aria-labelledby="spectrum-title">

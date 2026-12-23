@@ -211,9 +211,11 @@ async function connect(url) {
 
 const loopValues = ({ codes }) => decodeReport(codes[0]).values;
 
-async function check(page, base, stopServer) {
-  const step = (text) => console.log(`ok  ${text}`);
-  await page.size(PHONE);
+const step = (text) => console.log(`ok  ${text}`);
+const noProblems = (page) => assert.deepEqual(page.problems, [], "console errors or warnings");
+
+/** Loading, ENV, the offline copy, interruptions and refusals. */
+async function checkPages(page, base, stopServer) {
 
   await page.goto(base);
   await page.until(`document.getElementById("offline").textContent === "Ready offline"`, "the offline copy");
@@ -246,39 +248,7 @@ async function check(page, base, stopServer) {
   step(`LOOP does not mistake another tone for its own, and reports A07: ${deaf.codes[0]}`);
   await page.shot("diag-failed");
 
-  // The page's own output, delayed by 150 ms and with noise, as its microphone.
   await page.send("script.addPreloadScript", { functionDeclaration: LOOPBACK });
-  await page.reload();
-  const paths = await page.eval(`[...document.getElementById("path").options].map((o) => Number(o.value))`);
-  await page.tap("#run-all");
-  await page.until(`/LOOP/.test(document.getElementById("message").textContent)`, "LOOP to start");
-  await page.shot("diag-running", PHONE, "viewport");
-  await page.idle(100000);
-  const all = await page.results();
-  assert.deepEqual(all.map((r) => r.title.split(":")[0]), ["ENV", ...paths.map((p) => `LOOP path ${p}`)]);
-  for (const [i, path] of paths.entries()) {
-    const got = loopValues(all[i + 1]);
-    assert.equal(got.path, path);
-    assert.equal(got.levelDb, -18, "found the lowest level that passes in this room");
-    assert.match(all[i + 1].badge, /^Pass at/);
-    assert.ok(got.snrDb.every((snr) => snr >= 12 && snr <= 18), `${got.snrDb}`);
-    // The simulated room adds 150 ms; the browser's own buffers add a little more.
-    assert.ok(got.delayMs >= 140 && got.delayMs <= 220, `${got.delayMs} ms`);
-  }
-  step(`Run everything hears itself on paths ${paths.join(", ")}: ${all.slice(1).map((r) => r.codes[0]).join("  ")}`);
-  await page.shot("diag-after");
-  await page.shot("diag-after", TABLET);
-
-  await page.eval(`(() => { window.saved = null; const make = URL.createObjectURL;
-    URL.createObjectURL = (blob) => { window.saved = blob; return make.call(URL, blob); }; })()`);
-  await page.tap("#record");
-  await page.until(`window.saved`, "the recording", 20000);
-  await page.idle(5000);
-  assert.equal(await page.eval("window.saved.size"), 44 + 2 * 480000);
-  assert.equal(await page.eval(`document.getElementById("save").hidden`), false);
-  step("10 s recording is offered as WAV");
-  await page.shot("diag-recorded");
-
   await stopServer();
   await assert.rejects(fetch(base), "the server is really gone");
   await page.goto(base);
@@ -317,34 +287,116 @@ async function check(page, base, stopServer) {
   assert.equal(decodeReport(denied.codes[0]).values.contextRate, null);
   step("a denied microphone shows A01");
 
-  assert.deepEqual(page.problems, [], "console errors or warnings");
-  step("no console errors or warnings");
+  noProblems(page);
 }
 
-const work = await mkdtemp(join(tmpdir(), "ultrasonic-smoke-"));
-let browser;
-let page;
-let server;
-const stopServer = async () => {
-  await server?.close();
-  server = null;
-};
-try {
-  if (SHOTS) await mkdir(SHOTS, { recursive: true });
-  // Served from a subdirectory, as GitHub Pages does.
-  await cp(SITE, join(work, "www", "ultrasonic-games"), { recursive: true });
-  await mkdir(join(work, "profile"));
-  server = await startServer({ port: 0, root: join(work, "www") });
-  browser = await launchFirefox(join(work, "profile"));
-  page = await connect(browser.url);
-  await check(page, `http://localhost:${server.port}/ultrasonic-games/`, stopServer);
-} catch (error) {
-  console.error(`FAILED  ${error.message}`);
-  if (page?.problems.length) console.error(page.problems.join("\n"));
-  process.exitCode = 1;
-} finally {
-  page?.close();
-  await browser?.close();
-  await stopServer();
-  await rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+/** LOOP, LINK and recording. */
+async function checkSound(page, base) {
+  // The page's own output, delayed by 150 ms and with noise, as its microphone.
+  await page.send("script.addPreloadScript", { functionDeclaration: LOOPBACK });
+  await page.goto(`${base}diag.html`);
+  const paths = await page.eval(`[...document.getElementById("path").options].map((o) => Number(o.value))`);
+  await page.tap("#run-all");
+  await page.until(`/LOOP/.test(document.getElementById("message").textContent)`, "LOOP to start");
+  await page.shot("diag-running", PHONE, "viewport");
+  await page.idle(100000);
+  const all = await page.results();
+  assert.deepEqual(all.map((r) => r.title.split(":")[0]), ["ENV", ...paths.map((p) => `LOOP path ${p}`)]);
+  for (const [i, path] of paths.entries()) {
+    const got = loopValues(all[i + 1]);
+    assert.equal(got.path, path);
+    assert.equal(got.levelDb, -18, "found the lowest level that passes in this room");
+    assert.match(all[i + 1].badge, /^Pass at/);
+    assert.ok(got.snrDb.every((snr) => snr >= 12 && snr <= 18), `${got.snrDb}`);
+    // The simulated room adds 150 ms; the browser's own buffers add a little more.
+    assert.ok(got.delayMs >= 140 && got.delayMs <= 220, `${got.delayMs} ms`);
+  }
+  step(`Run everything hears itself on paths ${paths.join(", ")}: ${all.slice(1).map((r) => r.codes[0]).join("  ")}`);
+  await page.shot("diag-after");
+  await page.shot("diag-after", TABLET);
+
+  await page.choose("link-profiles", "2");
+  await page.tap("#link-send");
+  await page.until(`/Sending W at \u221224 dB/.test(document.getElementById("message").textContent)`, "LINK to send");
+  await page.tap("#stop");
+  await page.idle(5000);
+  assert.equal((await page.results()).length, all.length);
+  step("LINK sends until stopped");
+
+  // Another device's LINK run, a little weak and noisy, as this page's microphone.
+  await page.eval(`(async () => {
+    const { makePlan, renderBlock } = await import("./src/diag/link.js");
+    const plan = makePlan({ profileIds: [0], senderPath: 1 });
+    const sound = renderBlock(plan, plan.blocks[0]);
+    const lead = 72000;
+    const heard = new AudioBuffer({ length: lead + sound.length + 96000, sampleRate: 48000 });
+    const data = heard.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = 0.1 * (sound[i - lead] ?? 0) + 0.004 * (Math.random() - 0.5);
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      const context = new AudioContext({ sampleRate: 48000 });
+      const mic = new MediaStreamAudioDestinationNode(context, { channelCount: 1 });
+      const source = new AudioBufferSourceNode(context, { buffer: heard });
+      source.connect(mic);
+      source.start();
+      for (const track of mic.stream.getTracks()) track.getSettings = () => ({ ...constraints.audio, sampleRate: 48000 });
+      return mic.stream;
+    };
+  })()`);
+  await page.tap("#link-listen");
+  await page.until(`/Receiving N at \u221224 dB: [1-9]/.test(document.getElementById("message").textContent)`, "LINK to receive", 20000);
+  await page.shot("diag-link", PHONE, "viewport");
+  await page.idle(40000);
+  const link = (await page.results()).at(-1);
+  const linked = decodeReport(link.codes[0]).values;
+  assert.match(link.title, /^LINK N path 0/);
+  assert.match(link.badge, /^Pass at/);
+  assert.deepEqual([linked.profile, linked.senderPath, linked.levelDb, linked.lost], ["N", 1, -24, 0]);
+  step(`LINK receives a run played to the microphone: ${link.codes[0]}`);
+  await page.shot("diag-link-after");
+
+  await page.eval(`(() => { window.saved = null; const make = URL.createObjectURL;
+    URL.createObjectURL = (blob) => { window.saved = blob; return make.call(URL, blob); }; })()`);
+  await page.tap("#record");
+  await page.until(`window.saved`, "the recording", 20000);
+  await page.idle(5000);
+  assert.equal(await page.eval("window.saved.size"), 44 + 2 * 480000);
+  assert.equal(await page.eval(`document.getElementById("save").hidden`), false);
+  step("10 s recording is offered as WAV");
+  await page.shot("diag-recorded");
+  noProblems(page);
 }
+
+/** Runs one group of checks with its own server, profile and browser. */
+async function run(check) {
+  const work = await mkdtemp(join(tmpdir(), "ultrasonic-smoke-"));
+  let browser;
+  let page;
+  let server;
+  const stopServer = async () => {
+    await server?.close();
+    server = null;
+  };
+  try {
+    // Served from a subdirectory, as GitHub Pages does.
+    await cp(SITE, join(work, "www", "ultrasonic-games"), { recursive: true });
+    await mkdir(join(work, "profile"));
+    server = await startServer({ port: 0, root: join(work, "www") });
+    browser = await launchFirefox(join(work, "profile"));
+    page = await connect(browser.url);
+    await page.size(PHONE);
+    await check(page, `http://localhost:${server.port}/ultrasonic-games/`, stopServer);
+  } catch (error) {
+    console.error(`FAILED  ${error.message}`);
+    if (page?.problems.length) console.error(page.problems.join("\n"));
+    process.exitCode = 1;
+  } finally {
+    page?.close();
+    await browser?.close();
+    await stopServer();
+    await rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+
+if (SHOTS) await mkdir(SHOTS, { recursive: true });
+await Promise.all([run(checkPages), run(checkSound)]);
+if (!process.exitCode) step("no console errors or warnings");

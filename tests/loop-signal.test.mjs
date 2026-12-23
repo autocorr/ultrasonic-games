@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeLoopStimulus, analyzeLoop } from '../site/src/diag/loop-signal.js';
-import { fft } from '../site/src/diag/spectrum.js';
+import { fft } from '../site/src/phy/fft.js';
 
 const RATE = 48000;
 const { samples: stimulus, layout } = makeLoopStimulus(RATE);

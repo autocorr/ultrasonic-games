@@ -7,7 +7,8 @@ import { offlineStatus, siteVersion, watchOffline } from '../ui/offline.js';
 import { keepAwake } from '../ui/wakelock.js';
 import { collectEnv } from './env.js';
 import { EVENT_CODES, EventLog } from './events.js';
-import { ALL_LEVELS, TestRunner, formatLevel } from './run-tests.js';
+import { ALL_LEVELS, formatLevel } from './levels.js';
+import { TestRunner } from './run-tests.js';
 import { createSpectrumView } from './spectrum-view.js';
 import { encodeWav } from './wav.js';
 
@@ -53,8 +54,8 @@ function showCodes() {
   $('codes').textContent = lines.join('\n');
 }
 
-function showResult({ test, path, code, event, verdict, headline, reading, advice, tones }) {
-  const title = path === null ? test : `${test} path ${path}: ${pathName(path)}`;
+function showResult({ test, title: name = test, path, code, event, verdict, headline, reading, advice, tones }) {
+  const title = path === null ? name : `${name} path ${path}: ${pathName(path)}`;
   const card = el('article', 'panel result',
     el('div', 'row', el('h3', '', title), el('span', `badge badge-${verdict}`, headline)));
   const shown = [code, event].filter(Boolean);
@@ -75,7 +76,7 @@ function showResult({ test, path, code, event, verdict, headline, reading, advic
   $('results').append(card);
   $('results').hidden = false;
   card.scrollIntoView({ block: 'nearest' });
-  if (shown.length) codes.push([path === null ? test : `${test} ${path}`, shown.join(' ')]);
+  if (shown.length) codes.push([path === null ? name : `${name} ${path}`, shown.join(' ')]);
   showCodes();
 }
 
@@ -124,7 +125,8 @@ siteVersion().then((found) => {
 // ---- Running ----------------------------------------------------------------------
 
 const spectrum = createSpectrumView($('spectrum'), (text) => { $('peak').textContent = text; });
-const starters = ['run-all', 'run-loop', 'run-env', 'listen', 'record', 'path', 'level'].map($);
+const starters = ['run-all', 'run-loop', 'run-env', 'listen', 'record', 'path', 'level',
+  'link-listen', 'link-send', 'link-profiles', 'link-band'].map($);
 
 const runner = new TestRunner({
   openAudio,
@@ -168,6 +170,10 @@ const chosenPath = () => Number($('path').value);
 $('run-all').onclick = () => runner.runAll(paths);
 $('run-env').onclick = () => runner.runEnv();
 $('run-loop').onclick = () => runner.runLoop(chosenPath(), $('level').value === '' ? null : Number($('level').value));
+$('link-listen').onclick = () => runner.linkListen(chosenPath());
+$('link-send').onclick = () => runner.linkSend(chosenPath(), {
+  profileIds: [...$('link-profiles').value].map(Number), testBand: $('link-band').checked,
+});
 $('listen').onclick = () => runner.listen(chosenPath());
 $('stop').onclick = () => {
   $('message').textContent = 'Stopping…';

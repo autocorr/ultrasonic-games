@@ -2,7 +2,8 @@
 // LOOP test: the stimulus a phone plays to itself and the analysis of what its microphone heard.
 // Pure DSP. Anything that was not really heard is reported as null.
 
-import { fft } from './spectrum.js';
+import { fft } from '../phy/fft.js';
+import { createMatchedFilter } from '../phy/matched-filter.js';
 
 const TONES_HZ = [15000, 16000, 17000, 17500, 18000, 18500, 19000, 19500, 20000];
 const PEAK = 0.7;
@@ -21,7 +22,6 @@ const EACH_CHIRP_MIN = 0.3;
 const MEAN_CHIRP_MIN = 0.4;
 const EARLY_PEAK_MIN = 0.3; // an earlier arrival must look like a chirp on its own
 const EARLY_PEAK_AMPLITUDE = 0.35; // and be at least this fraction of the strongest
-const MIN_AMPLITUDE = 3e-5; // -90 dBFS: below this a "match" is numerical residue
 
 const CLIP_LEVEL = 0.99;
 const WINDOW = 1024;
@@ -82,67 +82,6 @@ export function makeLoopStimulus(sampleRate, levelDb = 0) {
   };
 }
 
-/**
- * Normalised matched filter of `signal` against the chirp, both limited to the chirp's band.
- * rho[i] is near 1 where the signal from i onwards is a scaled copy of the chirp;
- * amplitude[i] is the scale of that copy.
- */
-function matchedFilter(signal, sampleRate) {
-  const chirp = makeChirp(sampleRate);
-  let size = 1;
-  while (size < signal.length + chirp.length) size *= 2;
-  const xr = new Float64Array(size);
-  const xi = new Float64Array(size);
-  const hr = new Float64Array(size);
-  const hi = new Float64Array(size);
-  xr.set(signal);
-  hr.set(chirp);
-  fft(xr, xi);
-  fft(hr, hi);
-
-  // Analytic (positive-frequency only) signals, so magnitudes are envelopes, not carrier ripples.
-  const bandR = new Float64Array(size);
-  const bandI = new Float64Array(size);
-  const corrR = new Float64Array(size);
-  const corrI = new Float64Array(size);
-  const edge = 300;
-  const low = CHIRP.f0 - edge;
-  const high = CHIRP.f1 + edge;
-  let chirpEnergy = 0;
-  for (let k = 1; k < size / 2; k++) {
-    const f = (k * sampleRate) / size;
-    if (f <= low - edge || f >= high + edge) continue;
-    const outside = f < low ? low - f : f > high ? f - high : 0;
-    const gain = 0.5 + 0.5 * Math.cos((Math.PI * outside) / edge);
-    const br = xr[k] * gain;
-    const bi = xi[k] * gain;
-    const cr = hr[k] * gain;
-    const ci = hi[k] * gain;
-    bandR[k] = 2 * br;
-    bandI[k] = 2 * bi;
-    corrR[k] = 2 * (br * cr + bi * ci);
-    corrI[k] = 2 * (bi * cr - br * ci);
-    chirpEnergy += (2 * (cr * cr + ci * ci)) / size;
-  }
-  fft(bandR, bandI, true);
-  fft(corrR, corrI, true);
-
-  const energy = new Float64Array(size + 1);
-  for (let i = 0; i < size; i++) energy[i + 1] = energy[i] + (bandR[i] * bandR[i] + bandI[i] * bandI[i]) / 2;
-
-  const rho = new Float64Array(signal.length);
-  const amplitude = new Float64Array(signal.length);
-  for (let i = 0; i + chirp.length <= signal.length; i++) {
-    const match = Math.hypot(corrR[i], corrI[i]);
-    const local = energy[i + chirp.length] - energy[i];
-    if (local > 0 && match / chirpEnergy >= MIN_AMPLITUDE) {
-      rho[i] = match / Math.sqrt(chirpEnergy * local);
-      amplitude[i] = match / chirpEnergy;
-    }
-  }
-  return { rho, amplitude };
-}
-
 function maxIn(values, from, to) {
   let index = -1;
   let value = 0;
@@ -179,7 +118,9 @@ function findChirps(samples, start, playStart, { starts, length }, sampleRate) {
     const j = origin - length + i;
     if (j >= 0 && j < samples.length) segment[i] = samples[j] * Math.min(1, i / 256, (segment.length - 1 - i) / 256);
   }
-  const filtered = matchedFilter(segment, sampleRate);
+  const filtered = createMatchedFilter({
+    template: makeChirp(sampleRate), low: CHIRP.f0, high: CHIRP.f1, sampleRate, length: segment.length,
+  })(segment);
   // Amplitude of everything that looks enough like a chirp; zero elsewhere.
   const gated = filtered.amplitude.map((a, i) => (filtered.rho[i] >= EACH_CHIRP_MIN ? a : 0));
   const offsets = starts.map((s) => length + s - starts[0]);

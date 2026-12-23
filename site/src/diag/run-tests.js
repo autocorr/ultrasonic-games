@@ -3,13 +3,11 @@
 // No DOM use. Everything the browser provides is passed in, so it runs in Node.
 
 import { AudioError } from '../audio/engine.js';
+import { SEARCH_LEVELS, formatLevel } from './levels.js';
+import { LinkListener, describeLink, linkEvents, makePlan, renderBlock } from './link.js';
 import { analyzeLoop, makeLoopStimulus } from './loop-signal.js';
 import { encodeReport } from './report.js';
 
-/** Transmit levels tried in turn, dB below the 0.7 peak (architecture section 9). */
-export const SEARCH_LEVELS = Object.freeze([-24, -18, -12, -6, 0]);
-/** Every level the app can use (section 4.1), quietest first. */
-export const ALL_LEVELS = Object.freeze(Array.from({ length: 11 }, (_, i) => 3 * i - 30 || 0));
 /** Gate 1: every tone in the modem band must reach this. */
 export const PASS_SNR_DB = 12;
 
@@ -18,6 +16,12 @@ const BAND = TONES_KHZ.map((khz, index) => ({ khz, index })).filter(({ khz }) =>
 /** Provisional: about 15 dB above what a phone microphone makes by itself in this band. */
 const STRONG_NOISE_DBFS = -60;
 const DELAY_CHANGE_MS = 4; // section 6.1
+/** Path 3 leaves echo cancellation on, which removes the device's own sound: not hearing it is expected. */
+const CANCELLING_PATH = 3;
+/** How long LINK listens for a sender: longer than the longest run. */
+const LINK_WAIT_S = 300;
+/** Time for the hand that started the sender to move away. */
+const LINK_LEAD_S = 2;
 /** Failures that no other audio path can avoid. */
 const FATAL = ['S01', 'S02', 'S03', 'A01', 'A02'];
 
@@ -67,10 +71,10 @@ export async function searchLevel(measure, levels = SEARCH_LEVELS) {
  * Events that a finished search justifies. Not hearing a quiet transmission is not a fault.
  * Clipping (A09) and a silent microphone (A06) are missing here because the audio engine reports them.
  */
-export function loopEvents({ levelDb, result, reason, runs }) {
+export function loopEvents({ levelDb, result, reason, runs }, path = 0) {
   const events = [];
   const add = (code, detail) => events.push({ code, detail });
-  if (reason === 'last' && levelDb === 0) {
+  if (reason === 'last' && levelDb === 0 && path !== CANCELLING_PATH) {
     const weak = BAND.filter(({ index }) => result.snrDb[index] !== null && result.snrDb[index] < PASS_SNR_DB);
     if (!result.heard) add('A07', 'chirps not heard at 0 dB');
     else if (weak.length) add('P03', `weak at 0 dB: ${weak.map((t) => t.khz).join(', ')} kHz`);
@@ -85,8 +89,6 @@ export function loopEvents({ levelDb, result, reason, runs }) {
   return events;
 }
 
-/** "−18 dB", with a true minus sign. */
-export const formatLevel = (db) => `${db < 0 ? '\u2212' : ''}${Math.abs(db)} dB`;
 // Rounded down, so that a tone just under the threshold does not read as if it had passed.
 const formatSnr = (snr) => (snr === null ? 'not measured' : snr <= 0 ? '0 dB or below' : `${Math.floor(snr)} dB`);
 
@@ -95,7 +97,7 @@ const formatSnr = (snr) => (snr === null ? 'not measured' : snr <= 0 ? '0 dB or 
  * @returns {{verdict: 'ok'|'warn'|'bad', headline: string, reading: string, advice: string,
  *   tones: {khz: number, snr: string, inBand: boolean, ok: boolean}[]}}
  */
-export function describeLoop({ levelDb, result, reason }) {
+export function describeLoop({ levelDb, result, reason }, path = 0) {
   const level = formatLevel(levelDb);
   const tones = TONES_KHZ.map((khz, i) => ({
     khz,
@@ -103,6 +105,15 @@ export function describeLoop({ levelDb, result, reason }) {
     inBand: khz >= 17.5 && khz <= 19.5,
     ok: result.snrDb[i] !== null && result.snrDb[i] >= PASS_SNR_DB,
   }));
+  if (!result.heard && path === CANCELLING_PATH && reason !== 'clipped') {
+    return {
+      verdict: 'warn',
+      headline: 'Not heard, as expected',
+      reading: 'Echo cancellation is on for this path, and it removes the device\u2019s own sound.',
+      advice: '',
+      tones,
+    };
+  }
   if (!result.heard) {
     return {
       verdict: 'bad',
@@ -285,12 +296,14 @@ export class TestRunner {
    * @param {(state: {message: string, fraction: number}|null) => void} [deps.onProgress] null when finished
    * @param {(samples: Float32Array, sampleRate: number) => void} [deps.onAudio] every captured block
    * @param {number} [deps.stallMs]
+   * @param {number} [deps.linkWaitS] how long LINK listens in vain, in seconds of audio
    */
   constructor({
     openAudio, log, collect, keepAwake = async () => ({ release() {} }), isHidden = () => false,
     askTap = null, onResult, onProgress = () => {}, onAudio = null, stallMs = 3000,
+    linkWaitS = LINK_WAIT_S,
   }) {
-    Object.assign(this, { openAudio, log, collect, keepAwake, isHidden, askTap, onResult, onProgress, onAudio, stallMs });
+    Object.assign(this, { openAudio, log, collect, keepAwake, isHidden, askTap, onResult, onProgress, onAudio, stallMs, linkWaitS });
   }
 
   get busy() {
@@ -337,6 +350,111 @@ export class TestRunner {
         if (fatal) return;
       }
     });
+  }
+
+  /**
+   * LINK, sending side: plays every block of the plan until the end or until stopped.
+   * @param {number} path
+   * @param {{profileIds: number[], testBand?: boolean}} options
+   */
+  linkSend(path, options) {
+    return this.#run((job) => this.#reportFailure('LINK', path, () =>
+      this.#withSession(job, path, async (session, guard) => {
+        const plan = makePlan({ ...options, senderPath: path });
+        await settle(session, guard, LINK_LEAD_S, (fraction) =>
+          this.onProgress({ message: 'Sending soon. The other device must be listening already.', fraction }));
+        let sound = renderBlock(plan, plan.blocks[0]);
+        const origin = session.now() + Math.round(0.5 * session.sampleRate);
+        for (const block of plan.blocks) {
+          const start = origin + block.offset;
+          const played = session.play(sound, start);
+          // Made while this one plays, so that it is ready long before it is needed.
+          const next = plan.blocks[block.index + 1];
+          sound = next ? renderBlock(plan, next) : null;
+          if ((await guard.race(played)).late) throw new AudioError('A10', 'the device was too busy to send on time');
+          const shown = `Sending ${block.profile.name} at ${formatLevel(block.levelDb)}. ` +
+            'Stop when the other device has finished.';
+          const wait = captureRange(session, start, block.length - session.sampleRate,
+            (fraction) => this.onProgress({ message: shown, fraction: (block.offset + fraction * block.length) / plan.length }));
+          try {
+            await guard.race(wait.done);
+          } finally {
+            wait.stop();
+          }
+        }
+        this.onResult({ test: 'LINK', title: 'LINK sender', path, code: null, event: null, verdict: 'ok', headline: 'All sent',
+          reading: 'Every block was sent. The codes are on the listening device.', advice: '' });
+      })));
+  }
+
+  /**
+   * LINK, listening side: gives one report for each profile the sender uses.
+   * @param {number} path
+   */
+  linkListen(path) {
+    return this.#run((job) => this.#reportFailure('LINK', path, () =>
+      this.#withSession(job, path, async (session, guard) => {
+        const begin = session.now();
+        let unsubscribe;
+        let results = 0;
+        // Share of real time spent receiving: Gate 2 wants under 10%.
+        const cost = { ms: 0, samples: 0 };
+        const finished = new Promise((resolve, reject) => {
+          const listener = new LinkListener({
+            onResult: (result) => { results++; this.#linkResult(path, result, cost); },
+          });
+          unsubscribe = session.onCapture((block) => {
+            try {
+              const from = performance.now();
+              const { locked } = listener;
+              listener.feed(block);
+              if (locked) {
+                cost.ms += performance.now() - from;
+                cost.samples += block.samples.length;
+              }
+              const { progress } = listener;
+              const waited = (block.start - begin) / session.sampleRate;
+              if (progress) {
+                this.onProgress({ message: `Receiving ${progress.profile.name} at ${formatLevel(progress.levelDb)}: ` +
+                  `${progress.good} of ${progress.frames} frames good`, fraction: progress.frames / 64 });
+              } else if (!listener.done) {
+                this.onProgress({ message: 'Listening. Start sending on the other device now.', fraction: 0 });
+              }
+              if (listener.done || (!listener.locked && waited > this.linkWaitS)) resolve(listener);
+            } catch (error) {
+              reject(error);
+            }
+          });
+        });
+        let listener;
+        try {
+          listener = await guard.race(finished);
+        } finally {
+          unsubscribe();
+        }
+        if (results) return;
+        const garbled = listener.strayPreambles >= 8;
+        if (garbled) this.log.add('P02', `${listener.strayPreambles} preambles, no frame`);
+        this.onResult({ test: 'LINK', path, code: null, event: garbled ? 'P02' : null, verdict: 'bad',
+          headline: 'No frames received',
+          reading: garbled ? 'Preambles were heard, but no frame could be read.'
+            : listener.locked ? 'The sender stopped before one whole block was heard.' : 'No sender was heard.',
+          advice: 'Start listening first, then send, with the devices closer together.' });
+      })));
+  }
+
+  #linkResult(path, result, cost) {
+    for (const { code, detail } of linkEvents(result)) this.log.add(code, detail);
+    const { profile, levelDb, senderPath, lost } = result;
+    const code = encodeReport('LINK', {
+      profile: profile.name, testBand: profile.testBand, path, senderPath, levelDb, lost,
+      rawBerPct: 100 * result.rawBer, snrMedianDb: result.snrMedianDb, snrP10Db: result.snrP10Db,
+      delaySpreadMs: result.delaySpreadMs, freqOffsetHz: result.freqOffsetHz,
+    });
+    const title = `LINK ${profile.name}${profile.testBand ? ' test band' : ''}`;
+    const words = describeLink(result);
+    const percent = Math.max(1, Math.round((100 * cost.ms) / (cost.samples / 48)));
+    this.onResult({ test: 'LINK', title, path, code, event: null, ...words, reading: `${words.reading} Processor load ${percent}%.` });
   }
 
   /**
@@ -505,13 +623,13 @@ export class TestRunner {
       return measureLoop(session, guard, levelDb, (fraction) =>
         this.onProgress({ message: `LOOP: ${where}, ${formatLevel(levelDb)}${step}`, fraction }));
     }, levels);
-    for (const { code, detail } of loopEvents(search)) this.log.add(code, detail);
+    for (const { code, detail } of loopEvents(search, path)) this.log.add(code, detail);
     const { result, levelDb } = search;
     const code = encodeReport('LOOP', {
       path, levelDb, snrDb: result.snrDb, delayMs: result.delayMs, delayVarMs: result.delayVarMs,
       noiseFloorDbfs: result.noiseFloorDbfs, clipped: result.clipped,
     });
-    this.onResult({ test: 'LOOP', path, code, event: null, ...describeLoop(search) });
+    this.onResult({ test: 'LOOP', path, code, event: null, ...describeLoop(search, path) });
   }
 
   async #reportFailure(test, path, body) {

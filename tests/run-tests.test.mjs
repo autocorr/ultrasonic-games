@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { AudioError } from '../site/src/audio/engine.js';
 import { EventLog } from '../site/src/diag/events.js';
 import { decodeReport } from '../site/src/diag/report.js';
+import { ALL_LEVELS, SEARCH_LEVELS } from '../site/src/diag/levels.js';
 import {
-  ALL_LEVELS, SEARCH_LEVELS, TestRunner, describeEnv, describeLoop, loopEvents, loopPasses, searchLevel,
+  TestRunner, describeEnv, describeLoop, loopEvents, loopPasses, searchLevel,
 } from '../site/src/diag/run-tests.js';
 
 // ---- Level search, with made-up measurements --------------------------------
@@ -78,6 +79,14 @@ test('an unconfirmed or jumping delay never passes, and is described as such', a
   assert.equal(lost.reason, 'last');
   assert.match(describeLoop(lost).headline, /jumped/);
   assert.deepEqual(lost.codes, ['A08']);
+});
+
+test('hearing nothing on path 3 is expected, so it raises no event and asks for nothing', async () => {
+  const found = await searchLevel(async () => unheard());
+  assert.deepEqual(loopEvents(found, 3), []);
+  assert.deepEqual(loopEvents(found, 0).map((e) => e.code), ['A07']);
+  assert.match(describeLoop(found, 3).headline, /as expected/);
+  assert.equal(describeLoop(found, 3).advice, '');
 });
 
 test('one chosen level below 0 dB raises neither A07 nor P03', async () => {

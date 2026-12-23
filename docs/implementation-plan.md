@@ -10,7 +10,7 @@ we did. If work here shows the contract is wrong, change the architecture first 
 | Design documents | Revised 2026-12-23 with the decisions below | |
 | M0 Scaffold | Published 2026-12-23 | Airplane-mode check on a phone |
 | M1 Audio probe | Built; tested only in Node and headless Firefox | Gate 1 on real phones |
-| M2 Physical layer | Not started | Gate 1 |
+| M2 Physical layer | Built 2026-12-23; tested only in Node and headless Firefox | Gate 2 on real phones |
 | M3 Link and session | Not started | Gate 2 |
 | M4 Falling blocks, solo | Not started | M0 |
 | M5 Versus | Not started | M3, M4 |
@@ -99,7 +99,15 @@ Frame loss in %, still / hand moving at 0.5 m/s:
 
 N, R and W used 250 frames per cell, so 0 means below about 1.2%. The rejected waveform used 100.
 
-Conclusions:
+Repeated with the production modem at 48 kHz (`node tools/sim-link.mjs 250`), same rooms and units:
+
+| Profile | near, 0 dB | room, 3 dB | room, 6 dB | room, 20 dB | hard, 20 dB |
+|---|---|---|---|---|---|
+| **N** | 8.4 / 12.0 | 23.6 / 23.2 | 6.0 / 6.4 | 0.4 / 0.4 | 98.4 / 98.8 |
+| **R** | 0.8 / 0 | 0 / 0.4 | 0 / 0 | 0 / 0 | 84.4 / 86.8 |
+| **W** | 0 / 0.4 | 0.8 / 0.4 | 0 / 0 | 0 / 0 | 79.2 / 84.4 |
+
+Conclusions from the first model, which the second bears out:
 
 - Sending several tones at once loses peak level and hits an echo floor that more volume does not fix.
 - N is the provisional default because it is fast and narrow. R and W are both more robust: R costs
@@ -135,17 +143,19 @@ Conclusions:
 > - *iPhones fail on every path:* stop and decide between Android only and an audible band.
 
 ### M2 Physical layer
-- [ ] CRC, convolutional code, Viterbi decoder and interleaver, with fixed test vectors
-- [ ] Modulator, chirp detector and demodulator for N, R, W and test band T
-- [ ] `tools/sim-link.mjs`: rebuild the simulation around the production code, seeded and parallel
-- [ ] Decoder speed check: under 10% of real time on a phone
-- [ ] `LINK` test with level search
+- [x] CRC, convolutional code, Viterbi decoder and interleaver, with fixed test vectors
+- [x] Modulator, chirp detector and demodulator for N, R, W and test band T
+- [x] `tools/sim-link.mjs`: rebuild the simulation around the production code, seeded and parallel
+- [ ] Decoder speed check: under 10% of real time on a phone (about 1% on this laptop; `LINK` results show it)
+- [x] `LINK` test with level search
 
-> **Gate 2: which profile?** Run `LINK` both ways for each profile at 0.3, 1 and 2 m, in a quiet and a noisy place.
+> **Gate 2: which profile?** Run `LINK` both ways at 0.3, 1 and 2 m, in a quiet and a noisy place. One run covers all profiles.
+> Start the listening phone first. Note which phone sent, the distance and both media volumes: the codes do not hold them.
 > - *Pass:* under 5% loss at 1 m both ways. Choose the narrowest profile that passes, then the fastest.
 > - *Volume:* record the lowest passing level at each distance, and use it to correct the target SNRs.
 
 ### M3 Link and session
+- [ ] Modem worker thread (diagnostics runs the modem on the main thread)
 - [ ] Slot grid, loopback calibration, transmit scheduling
 - [ ] Transmit level control, tested in the virtual air with near, far and moving stations
 - [ ] Lobby, join, arming, countdown, peer loss, result
@@ -207,6 +217,20 @@ distance, place, the site version shown on the page, and each report code, plus 
 ## Worklog
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
+
+### 2026-12-23: M2 modem and `LINK`
+- Built `site/src/phy/`, `site/src/link/frame.js`, the `LINK` sender and listener, `tools/channel.mjs` and `tools/sim-link.mjs`.
+  Started before Gate 1 closed, because an iPhone problem would more likely change the band or audio path than this code.
+- Contract gaps found and filled: the preamble had no ramps and would have clicked; the listener had no way to learn
+  the level, profile or schedule (now in every frame, section 9.3); SNR and delay spread were not defined precisely.
+  `LINK` codes now carry both phones' audio paths. None had been issued, so the format version is unchanged.
+- SNR is measured beside the band. Measured inside it, echo would have capped it, and level control would then
+  have raised the volume to no purpose.
+- Verified: coding matches vectors from a separate Python implementation and published CRC values; loss is close to the first
+  model's; measured SNR is within about 1 dB up to 10 dB in *near* and *room*; the listener follows a sender through
+  200 ppm clock error, echo, skipped audio and early stops; 32 s of pure noise gives no false sender; headless Firefox
+  sends, and decodes a run played to its microphone. **No real phone has run it, and nobody independent has reviewed it.**
+- Path 3 hearing nothing in `LOOP` no longer raises `A07` or asks for more volume.
 
 ### 2026-12-23: First distance readings
 - Reading the live spectrum is not the same as reading SNR. "Strongest" shows one narrow slice, and in a calibration run
