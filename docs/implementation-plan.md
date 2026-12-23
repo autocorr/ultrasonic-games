@@ -198,11 +198,20 @@ distance, place, the site version shown on the page, and each report code, plus 
 
 | Date | Phone and OS | Test and conditions | Code | Reading |
 |---|---|---|---|---|
-| | | None yet | | |
+| 2026-12-23 | T1 Android phone, Firefox 163 (model, OS and volume to be added) | `ENV`, site `f0146317` | `1A23-53FT-1ZZ1-QG` | 48 kHz, echo cancellation and noise suppression reported off |
+| 2026-12-23 | T1, as above | `LOOP` path 0 | `2A08-CAA8-8AA8-730V-0EZ` | **Pass at −24 dB**, the quietest level tried. 24–30 dB SNR from 17.5 to 19.5 kHz, 21 dB at 20 kHz, delay 60 ms and steady |
+| 2026-12-23 | T1, as above | `LOOP` path 3 | `2A30-ZZZZ-ZZZZ-ZZZY-0DK`, `A07` | Not heard at any level, as expected if echo cancellation removes the phone's own sound. Path 3 is not usable here |
 
 ## Worklog
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
+
+### 2026-12-23: First field result
+- T1 in Firefox meets the Gate 1 criterion on path 0. Gate 1 stays open for T2, T3 and Chrome on T1.
+- This shows the phone hearing itself from a few centimetres. It says nothing yet about another phone at a distance.
+- The 60 ms loopback delay is below the 100 ms assumed for the latency table.
+- To fix after this round of tests, so that all devices run the same version: on path 3 the page advises raising
+  the volume and logs `A07`, although hearing nothing is the expected result there.
 
 ### 2026-12-23: Audit and fixes
 - A reviewer with no part in the work audited the commit. Verdict: not ready, with one blocker.
