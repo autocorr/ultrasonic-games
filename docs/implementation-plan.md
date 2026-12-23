@@ -202,10 +202,19 @@ distance, place, the site version shown on the page, and each report code, plus 
 | 2026-12-23 | T1, as above | `LOOP` path 0 | `2A08-CAA8-8AA8-730V-0EZ` | **Pass at −24 dB**, the quietest level tried. 24–30 dB SNR from 17.5 to 19.5 kHz, 21 dB at 20 kHz, delay 60 ms and steady |
 | 2026-12-23 | T1, as above | `LOOP` path 3 | `2A30-ZZZZ-ZZZZ-ZZZY-0DK`, `A07` | Not heard at any level, as expected if echo cancellation removes the phone's own sound. Path 3 is not usable here |
 | 2026-12-23 | T1 playing, T4 laptop listening about 45 cm away | Live spectrum, watched by eye | none | Tones seen stepping up from below 17.5 kHz to above 19.5 kHz. Transmit level at the time not known; no SNR recorded |
+| 2026-12-23 | T1 playing path 0 at half media volume, −24 dB level (to be confirmed), T4 laptop listening, quiet room, distances by eye | Live spectrum, "Strongest" reading: −60 dBFS when silent; −30 at 0.6 m, −35 at 1 m, −38 at just over 2 m | none | Estimated SNR in 2 kHz: 17, 12 and 9 dB. Laptop noise is flat to about 23 kHz |
 
 ## Worklog
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
+
+### 2026-12-23: First distance readings
+- Reading the live spectrum is not the same as reading SNR. "Strongest" shows one narrow slice, and in a calibration run
+  with white noise it sat about 13 dB below the noise in the whole 2 kHz band. The visible 22–30 dB gaps are therefore
+  about 9–17 dB of SNR.
+- If the level was −24 dB, reaching profile N's 14 dB target at 2 m needs about 5 dB more, out of 24 dB available.
+- The level fell more slowly with distance than open air predicts, which suggests room echo. These are eye readings of
+  steady tones, so they do not show how well data survives that echo. `LINK` will.
 
 ### 2026-12-23: First field result
 - T1 in Firefox meets the Gate 1 criterion on path 0. Gate 1 stays open for T2, T3 and Chrome on T1.
