@@ -8,7 +8,7 @@ we did. If work here shows the contract is wrong, change the architecture first 
 | Milestone | State | Blocked on |
 |---|---|---|
 | Design documents | Revised 2026-12-23 with the decisions below | |
-| M0 Scaffold | Built; not yet published | Airplane-mode check on a phone |
+| M0 Scaffold | Published 2026-12-23 | Airplane-mode check on a phone |
 | M1 Audio probe | Built; tested only in Node and headless Firefox | Gate 1 on real phones |
 | M2 Physical layer | Not started | Gate 1 |
 | M3 Link and session | Not started | Gate 2 |
@@ -113,8 +113,8 @@ Conclusions:
 - [x] `git init`, `LICENSE` (GPLv3 text), `GPL-3.0-or-later` SPDX headers, README, ignore file
 - [x] `site/` shell pages, manifest, service worker, "Ready offline" check
 - [x] `node --test` suite, including a check that the cache list matches the files in `site/`
-- [ ] Create the public `ultrasonic-games` repository and enable Pages
-- [ ] GitHub Actions: test, then deploy `site/` to Pages (branch deploys only support `/` or `/docs`)
+- [x] Create the public `ultrasonic-games` repository and enable Pages
+- [x] GitHub Actions: test, then deploy `site/` to Pages (branch deploys only support `/` or `/docs`)
 
 **Done when** the deployed site opens on a phone in airplane mode.
 
