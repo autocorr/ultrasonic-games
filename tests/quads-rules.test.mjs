@@ -48,7 +48,6 @@ test("a piece has four linked cells in every direction, and four turns bring it 
   for (const { size, turns } of PIECES.slice(1)) {
     for (const turn of turns) {
       assert.equal(turn.length, 4);
-      assert.equal(turn.filter((c) => c.marked).length, 1);
       assert.ok(turn.every((c) => c.x >= 0 && c.x < size && c.y >= 0 && c.y < size));
       const links = turn.reduce((n, c) => n + [1, 2, 4, 8].filter((b) => c.links & b).length, 0);
       assert.equal(links, size === 2 ? 8 : 6);

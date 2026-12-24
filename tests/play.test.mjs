@@ -205,7 +205,7 @@ function fakeCanvas() {
   });
   return { ctx, calls };
 }
-const colors = { bg: "#fff", ink: "#000", muted: "#555", line: "#ccc", accents: ["#1", "#2", "#3", "#4"] };
+const colors = { bg: "#fff", ink: "#000", muted: "#555", line: "#ccc", accents: ["#1", "#2", "#3", "#4"], pieces: ["#a", "#b", "#c", "#d", "#e", "#f", "#g"] };
 
 test("everything fits on every screen, on whole device pixels, with controls of 48 px", () => {
   for (const [width, height] of [[320, 480], [360, 560], [360, 740], [390, 660], [740, 330], [820, 1100], [1920, 950]]) {

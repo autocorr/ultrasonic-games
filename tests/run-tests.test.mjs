@@ -215,7 +215,7 @@ function bench({ open, ...deps } = {}) {
     askTap: (message, action) => { if (message) out.taps.push(message); out.tap = action; if (message) out.onTap?.(); },
     onResult: (r) => out.results.push(r),
     onProgress: (p) => { out.progress.push(p); },
-    stallMs: 200,
+    stallMs: 5000, // a busy computer must not look like lost audio
     ...deps,
   });
   return out;
@@ -382,7 +382,7 @@ test('interrupted twice, or without a way to ask: A05 is shown', async () => {
 });
 
 test('audio that stops flowing ends in A05, not a hang', async () => {
-  const b = bench({ open: () => fakeSession({ stallAfter: 100 }), askTap: null });
+  const b = bench({ open: () => fakeSession({ stallAfter: 100 }), askTap: null, stallMs: 200 });
   await b.runner.runAll([0]);
   assert.deepEqual(shape(b), [['ENV', null, null], ['LOOP', 0, 'A05']]);
   await assertIdle(b);

@@ -2,7 +2,7 @@
 // Offline cache (classic worker). Every file is cached under one version, or none is.
 // No skipWaiting: an update takes over only once no page is using the old version.
 // Older Safari notices an update only if this file itself changes, so the build stamps the version here.
-// Version: 06d3842ca458bf66
+// Version: 0046e720a36f547c
 importScripts("precache.js");
 
 const SCOPE = self.registration.scope;

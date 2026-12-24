@@ -226,6 +226,11 @@ distance, place, the site version shown on the page, and each report code, plus 
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
 
+### 2026-12-23: Piece colours instead of marks
+- At the user's request, pieces no longer carry a dot, bar or ring. Each has its own colour instead, in light and dark.
+  The interface keeps its four accents. Every piece colour has at least 3:1 contrast with the background.
+- `run-tests` could hang on a busy computer, as its fake device took a 200 ms pause for lost audio. It now allows 5 s.
+
 ### 2026-12-23: Quads audit and fixes
 - A cold-start auditor ran 420 matches without a crash, hang or lost attack, but found faults in touch input and badges. Fixed:
   - A flick begun as a piece locked by itself dropped the next piece. So did drops made during the countdown.

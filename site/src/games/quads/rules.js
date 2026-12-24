@@ -19,10 +19,9 @@ const SPEED_UP_TICKS = 90 * TICKS_PER_SECOND; // against others
 
 const STREAM = { pieces: 1, gap: 16, aim: 32 }; // the last two add the player's ID
 
-/** A board cell is 0, or kind + links * 16 + mark * 256. */
+/** A board cell is 0, or kind + links * 16. */
 export const kindOf = (cell) => cell & 15;
 export const linksOf = (cell) => (cell >> 4) & 15;
-export const isMarked = (cell) => cell > 255;
 
 const NO_INPUT = Object.freeze({});
 
@@ -261,7 +260,7 @@ function lock(state) {
   let lowest = ROWS;
   for (const cell of PIECES[kind].turns[turn]) {
     const row = y + cell.y;
-    if (row < ROWS) state.board[row * COLUMNS + x + cell.x] = kind + cell.links * 16 + (cell.marked ? 256 : 0);
+    if (row < ROWS) state.board[row * COLUMNS + x + cell.x] = kind + cell.links * 16;
     highest = Math.max(highest, row + 1);
     lowest = Math.min(lowest, row);
   }

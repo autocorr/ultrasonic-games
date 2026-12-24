@@ -2,7 +2,7 @@
 // Draws Quads on a canvas in the shared style (architecture section 8.3). Never changes the game state.
 
 import { COLUMNS, JUNK, KIND, LINK, PIECES, ROWS, VISIBLE_ROWS } from "./pieces.js";
-import { CLEAR_TICKS, PREVIEW, TICKS_PER_SECOND, dropDistance, isMarked, isSolo, kindOf, linksOf, speedOf } from "./rules.js";
+import { CLEAR_TICKS, PREVIEW, TICKS_PER_SECOND, dropDistance, isSolo, kindOf, linksOf, speedOf } from "./rules.js";
 import { AIM, MAX_PENDING, PHASE, alive, attackersOf, badgesOf, danger } from "./versus.js";
 
 const PAD = 8;
@@ -63,7 +63,7 @@ export const aimKey = (n) => AIMS[n - 1]?.[0];
 /**
  * @param {object} state
  * @param {{ctx: CanvasRenderingContext2D, layout: ReturnType<typeof layout>, width: number, height: number,
- *   colors: {bg: string, ink: string, muted: string, line: string, accents: string[]}, still?: boolean}} view
+ *   colors: {bg: string, ink: string, muted: string, line: string, accents: string[], pieces: string[]}, still?: boolean}} view
  *   `still` is set when the person asked for reduced motion
  */
 export function render(state, view) {
@@ -105,19 +105,6 @@ function block(ctx, x, y, size, links, inset, radius, square) {
   }
 }
 
-function drawMark(ctx, mark, x, y, size, color) {
-  const cx = x + size / 2;
-  const cy = y + size / 2;
-  ctx.fillStyle = ctx.strokeStyle = color;
-  if (mark === "bar") return ctx.fillRect(cx - size * 0.28, cy - size * 0.09, size * 0.56, size * 0.18);
-  if (mark === "none") return;
-  ctx.beginPath();
-  ctx.arc(cx, cy, size * (mark === "dot" ? 0.18 : 0.22), 0, 2 * Math.PI);
-  if (mark === "dot") return ctx.fill();
-  ctx.lineWidth = Math.max(1, size * 0.1);
-  ctx.stroke();
-}
-
 function edges({ cell, dpr }) {
   const px = (v) => Math.max(1, Math.round(v * dpr)) / dpr;
   return { inset: px(cell * 0.045), line: px(cell * 0.1), radius: cell * 0.16 };
@@ -131,16 +118,12 @@ function drawPiece(view, kind, turn, x, y, size, color, outline = 0) {
   const place = (cell) => [x + cell.x * size, y + (piece.size - 1 - cell.y) * size];
   ctx.fillStyle = color;
   for (const cell of piece.turns[turn]) block(ctx, ...place(cell), size, cell.links, inset, radius, kind === KIND.O);
-  if (outline) {
-    ctx.fillStyle = colors.bg;
-    for (const cell of piece.turns[turn]) block(ctx, ...place(cell), size, cell.links, inset + outline, radius / 2, kind === KIND.O);
-    return;
-  }
-  const marked = piece.turns[turn].find((cell) => cell.marked);
-  drawMark(ctx, piece.mark, ...place(marked), size, colors.bg);
+  if (!outline) return;
+  ctx.fillStyle = colors.bg;
+  for (const cell of piece.turns[turn]) block(ctx, ...place(cell), size, cell.links, inset + outline, radius / 2, kind === KIND.O);
 }
 
-const accent = (view, kind) => view.colors.accents[PIECES[kind].accent - 1];
+const colorOf = (view, kind) => view.colors.pieces[kind - 1];
 
 // ---- Board --------------------------------------------------------------------
 
@@ -169,12 +152,12 @@ function drawBoard(state, view) {
       const left = board.x + x * cell;
       const top = rowTop(row);
       const links = row === VISIBLE_ROWS ? linksOf(value) & ~LINK.up : linksOf(value); // nothing is drawn above
-      ctx.fillStyle = kind === JUNK ? colors.ink : accent(view, kind);
+      ctx.fillStyle = kind === JUNK ? colors.ink : colorOf(view, kind);
       block(ctx, left, top, cell, links, inset, radius, kind === KIND.O);
       if (kind === JUNK) {
         ctx.fillStyle = colors.bg;
         block(ctx, left, top, cell, links, inset + line, radius / 2, false);
-      } else if (isMarked(value)) drawMark(ctx, PIECES[kind].mark, left, top, cell, colors.bg);
+      }
     }
   }
 
@@ -191,7 +174,7 @@ function drawBoard(state, view) {
   const boxTop = (y) => rowTop(y + PIECES[piece.kind].size - 1);
   const drop = dropDistance(state);
   if (drop) drawPiece(view, piece.kind, piece.turn, board.x + piece.x * cell, boxTop(piece.y - drop), cell, colors.muted, line);
-  drawPiece(view, piece.kind, piece.turn, board.x + piece.x * cell, boxTop(piece.y), cell, accent(view, piece.kind));
+  drawPiece(view, piece.kind, piece.turn, board.x + piece.x * cell, boxTop(piece.y), cell, colorOf(view, piece.kind));
 }
 
 /** Junk on its way, from the bottom up. It fills in and widens as its time comes. */
@@ -250,7 +233,7 @@ function drawSide(state, view) {
   };
 
   label("Hold");
-  if (state.held) drawSmall(view, state.held, { x: side.x, y, w: side.w, h: slot }, size, state.holdUsed ? colors.muted : accent(view, state.held));
+  if (state.held) drawSmall(view, state.held, { x: side.x, y, w: side.w, h: slot }, size, state.holdUsed ? colors.muted : colorOf(view, state.held));
   y += slot;
 
   const stats = isSolo(state)
@@ -261,7 +244,7 @@ function drawSide(state, view) {
   label("Next");
   const count = Math.max(1, Math.min(PREVIEW, Math.floor((bottom - y) / slot)));
   for (let i = 0; i < count; i++) {
-    drawSmall(view, state.next[i], { x: side.x, y, w: side.w, h: slot }, size, accent(view, state.next[i]));
+    drawSmall(view, state.next[i], { x: side.x, y, w: side.w, h: slot }, size, colorOf(view, state.next[i]));
     y += slot;
   }
 

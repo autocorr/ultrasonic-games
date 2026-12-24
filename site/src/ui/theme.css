@@ -11,6 +11,14 @@
   --accent-2: #a85a00; /* amber */
   --accent-3: #bd2f55; /* crimson */
   --accent-4: #137a5c; /* green */
+  /* Pieces in the games: one colour for each kind. */
+  --piece-1: #137a5c; /* green */
+  --piece-2: #bd2f55; /* crimson */
+  --piece-3: #a85a00; /* amber */
+  --piece-4: #6a2c9c; /* violet */
+  --piece-5: #1f62c8; /* blue */
+  --piece-6: #8c8500; /* olive */
+  --piece-7: #1192b8; /* cyan */
   --radius: 6px;
   --space: 1rem;
 }
@@ -25,6 +33,13 @@
     --accent-2: #f0a640;
     --accent-3: #ff7a99;
     --accent-4: #48cfa4;
+    --piece-1: #48cfa4;
+    --piece-2: #ff7a99;
+    --piece-3: #f0a640;
+    --piece-4: #a97be8;
+    --piece-5: #6ea8ff;
+    --piece-6: #e6e35a;
+    --piece-7: #8fe3f5;
   }
 }
 

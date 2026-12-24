@@ -15,7 +15,11 @@ const BACK_STEPS = 2; // history entries during a game: the first Back pauses, t
 const readColors = () => {
   const style = getComputedStyle(document.documentElement);
   const get = (name) => style.getPropertyValue(name).trim();
-  return { bg: get("--bg"), ink: get("--ink"), muted: get("--muted"), line: get("--line"), accents: [1, 2, 3, 4].map((n) => get(`--accent-${n}`)) };
+  return {
+    bg: get("--bg"), ink: get("--ink"), muted: get("--muted"), line: get("--line"),
+    accents: [1, 2, 3, 4].map((n) => get(`--accent-${n}`)),
+    pieces: [1, 2, 3, 4, 5, 6, 7].map((n) => get(`--piece-${n}`)),
+  };
 };
 
 let audio = null;
