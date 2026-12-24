@@ -118,6 +118,11 @@ select { background: var(--bg); }
 .badge-bad { border-color: var(--accent-3); }
 .badge-bad::before { height: 0.25rem; border: 0; border-radius: 0; background: var(--accent-3); }
 
+summary { min-height: 48px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+summary::before { content: "+"; width: 1.4rem; }
+details[open] > summary::before { content: "\2212"; }
+summary::-webkit-details-marker { display: none; }
+
 table { width: 100%; border-collapse: collapse; margin-bottom: var(--space); font-variant-numeric: tabular-nums; }
 th, td { text-align: left; vertical-align: top; padding: 0.35rem 0.5rem 0.35rem 0; border-bottom: 1px solid var(--line); }
 

@@ -12,8 +12,8 @@ we did. If work here shows the contract is wrong, change the architecture first 
 | M1 Audio probe | Built; tested only in Node and headless Firefox | Gate 1 on real phones |
 | M2 Physical layer | Built and audited 2026-12-23; tested only in Node and headless Firefox | Gate 2 on real phones |
 | M3 Link and session | Not started | Gate 2 |
-| M4 Falling blocks, solo | Not started | M0 |
-| M5 Versus | Not started | M3, M4 |
+| M4 Falling blocks, solo | Built 2026-12-23; tested only in Node and headless Firefox | Tuning on real phones |
+| M5 Versus | Rules and bots built 2026-12-23; not connected to sound | M3, M4 |
 | M6 Hardening | Not started | M5 |
 | M7 More games | Not started | M6 |
 
@@ -29,6 +29,7 @@ we did. If work here shows the contract is wrong, change the architecture first 
 | D6 | All devices use built-in microphones and speakers; external audio is out of scope | 2026-12-23 |
 | D7 | Personal, non-commercial project for friends; no work aimed at scale or a wide range of devices | 2026-12-23 |
 | D8 | Use the lowest transmit level that gives a reliable link; ask for moderate, not maximum, media volume | 2026-12-23 |
+| D9 | *Quads* follows the versus rules of Tetris 99 where they fit 2–6 players; name, look, sound and wording stay original (D1) | 2026-12-23 |
 
 ### Test devices
 
@@ -170,14 +171,18 @@ Conclusions from the first model, which the second bears out:
 
 ### M4 Falling blocks, solo
 Can run alongside M1–M3.
-- [ ] Rules engine with deterministic replay tests
-- [ ] Shared style: palette, themes, shapes and generated sound (architecture section 8.3)
-- [ ] Touch and keyboard controls, single-outline piece renderer
-- [ ] Solo play, tuned on phones
+- [x] Rules engine with deterministic replay tests
+- [x] Shared style: palette, themes, shapes and generated sound (architecture section 8.3)
+- [x] Touch and keyboard controls, single-outline piece renderer
+- [x] Solo play
+- [ ] Tuning on phones: drag distance, flick speed, drop mistakes, frame rate
 
 ### M5 Versus
-- [ ] Attack totals, junk queue, cancelling, opponent summaries
-- [ ] Virtual-air matches with bots: every phone agrees on the result under 20% frame loss
+- [x] Attack totals, junk queue, cancelling, aiming, badges, opponent summaries
+- [x] Matches with bots over simulated slots: every player agrees who lost under 20% frame loss
+- [x] Practice matches against bots on one phone
+- [ ] Matches through the real modem, link and session code (needs M3)
+- [ ] The game keeps its clock when a phone stalls. Solo and practice games may slow down; a real match may not
 - [ ] Full lobby-to-rematch flow
 
 > **Gate 4: is it fun?** Ten complete matches with 2 and 4 people, with no stuck session.
@@ -220,6 +225,19 @@ distance, place, the site version shown on the page, and each report code, plus 
 ## Worklog
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
+
+### 2026-12-23: Quads, alone and against bots
+- Built the rules, bots, practice match, renderer, controls, sounds and menu. Rules come from the Hard Drop wiki's
+  [Tetris 99 page](https://harddrop.com/wiki/Tetris_99). A [second table](https://github.com/tsunamishadow/bonusheroes/blob/master/tetris99.md)
+  agrees on combos, once one allows for its counting clears instead of combos.
+- **Changed to fit 2–6 players:** badges give 25% each (99 players need 2, 6, 14 and 30), and the speed-up starts at half the players or 90 s
+  (there, at 50 of 99). The chance that the gap moves is a guess, as the source says only that it rarely does.
+- **Contract change:** attacks were to go to everyone, divided. They are now aimed. The 24 bits had room for only one total, so each frame
+  names one opponent and carries the total for that one. Rows cleared left the state to make room, and the total became mod 128.
+- **Contract fault fixed:** an increase above 40 was to be ignored for good, so a player who missed enough frames would have
+  ignored that opponent's attacks until the count wrapped. A second frame now confirms it.
+- Verified: rule tests, repeatable replays, whole matches with 2–6 bots at 20% loss, headless Firefox by keys and touch.
+  Bot matches last about 2.5–5 minutes. **Nobody has played it on a phone.**
 
 ### 2026-12-23: M2 audit and fixes
 A cold-start auditor found no false passes, but found failure codes that were wrong. All reproduced, fixed, and now tested:

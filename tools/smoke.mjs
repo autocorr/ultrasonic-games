@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Runs the real pages in headless Firefox:  node tools/smoke.mjs [--shots DIR] [--dark] [--firefox PATH]
+// Runs the real pages in headless Firefox:  node tools/smoke.mjs [--shots DIR] [--dark] [--only pages|sound|quads] [--firefox PATH]
 //
 // Needs Firefox, nothing else: it is driven by WebDriver BiDi over Node's WebSocket. Uses a throwaway
 // profile, Firefox's fake microphone, and output volume 0, so it neither listens nor makes a sound.
@@ -188,6 +188,14 @@ async function connect(url) {
         ] }],
       });
     },
+    keys: (values) => send("input.performActions", { context, actions: [{ type: "key", id: "keys",
+      actions: values.flatMap((value) => [{ type: "keyDown", value }, { type: "keyUp", value }]) }] }),
+    swipe: ([x0, y0], [x1, y1], ms) => send("input.performActions", { context, actions: [
+      { type: "pointer", id: "finger", parameters: { pointerType: "touch" }, actions: [
+        { type: "pointerMove", x: x0, y: y0 }, { type: "pointerDown", button: 0 },
+        ...[0.25, 0.5, 0.75, 1].map((at) => ({ type: "pointerMove", x: Math.round(x0 + (x1 - x0) * at), y: Math.round(y0 + (y1 - y0) * at), duration: Math.round(ms / 4) })),
+        { type: "pointerUp", button: 0 },
+      ] }] }),
     choose: (id, value) => page.eval(`(() => { const s = document.getElementById("${id}"); s.value = "${value}";
       s.dispatchEvent(new Event("change")); return s.value; })()`),
     /** Report codes and event codes on the page, oldest first. */
@@ -366,6 +374,90 @@ async function checkSound(page, base) {
   noProblems(page);
 }
 
+/** Quads by keys and touch: a solo game, pausing, going back, and a practice match. */
+async function checkQuads(page, base) {
+  // Reads what the canvas shows through the page's own modules: the game state is not otherwise reachable.
+  await page.send("script.addPreloadScript", { functionDeclaration: `() => {
+    window.steps = 0;
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (f) => raf((now) => { window.steps++; f(now); });
+  }` });
+  const visible = (selector) => `!document.querySelector("${selector}").closest("[hidden]")`;
+  const ink = () => page.eval(`(() => { const c = document.querySelector("#stage canvas");
+    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    let hash = 0; for (let i = 0; i < d.length; i += 4) hash = (Math.imul(hash, 31) + d[i] + d[i + 1] * 3 + d[i + 2] * 7) | 0; return hash; })()`);
+  const key = (value, times = 1) => page.keys(Array(times).fill(value));
+  const SPACE = " ";
+  const LEFT = "\uE012";
+  const UP = "\uE013";
+
+  await page.goto(base);
+  await page.until(`!document.getElementById("solo").disabled`, "the menu");
+  await page.shot("menu");
+  await page.tap("#solo");
+  await page.until(visible("#count"), "the countdown");
+  await page.shot("quads-count", PHONE, "viewport");
+  await page.until(`!${visible("#count")}`, "the start");
+  const before = await ink();
+  await key(LEFT, 2);
+  await key(UP);
+  await key(SPACE);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.notEqual(await ink(), before);
+  await page.swipe([200, 300], [200, 480], 100);
+  await page.swipe([200, 300], [90, 300], 300);
+  await page.shot("quads-solo", PHONE, "viewport");
+  step("Quads starts, and answers keys and touch");
+
+  await page.tap("#pause");
+  await page.until(visible("#overlay"), "the pause");
+  await page.shot("quads-paused", PHONE, "viewport");
+  await page.tap("[data-main]");
+  await page.until(`!${visible("#count")} && !${visible("#overlay")}`, "the game to go on");
+  await page.eval("history.back()");
+  await page.until(visible("#overlay"), "going back to pause");
+  assert.equal(await page.eval(visible("#menu")), false);
+  await page.eval("history.back()");
+  await page.until(visible("#menu"), "the menu");
+  assert.equal(await page.eval(visible("#stage")), false);
+  step("Quads pauses, resumes, and going back pauses before it leaves");
+
+  // Dropping without looking loses quickly.
+  await page.tap("#solo");
+  await page.until(visible("#count"), "the countdown");
+  await page.until(`!${visible("#count")}`, "the start");
+  for (let i = 0; i < 60 && !(await page.eval(visible("#overlay"))); i++) {
+    await key(SPACE);
+    await new Promise((resolve) => setTimeout(resolve, 30)); // two drops in one tick would count as one
+  }
+  await page.until(visible("#overlay"), "the end of the game");
+  assert.match(await page.eval(`document.getElementById("overlay").innerText`), /Game over[^]*Score \d+[^]*Play again/);
+  await page.shot("quads-over", PHONE, "viewport");
+  await page.tap("[data-quit]");
+  await page.until(visible("#menu"), "the menu");
+
+  await page.choose("bots", "5");
+  await page.choose("skill", "2");
+  await page.tap("#practice");
+  await page.until(`!${visible("#count")}`, "the start");
+  await page.eval("window.steps = 0");
+  const from = Date.now();
+  for (let i = 0; i < 24; i++) {
+    await key(LEFT, i % 5);
+    await key(SPACE);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    if (i === 7) await page.shot("quads-practice", PHONE, "viewport");
+    if (await page.eval(visible("#overlay"))) break;
+  }
+  const rate = (await page.eval("window.steps")) / ((Date.now() - from) / 1000);
+  await page.until(visible("#overlay"), "the end of the match", 60000);
+  assert.match(await page.eval(`document.getElementById("overlay").innerText`), /You came \d.. of 6[^]*Sent/);
+  await page.shot("quads-result", PHONE, "viewport");
+  assert.equal(await page.eval(`JSON.parse(localStorage.getItem("ultrasonic-games:quads")).bots`), 5);
+  step(`a match against five computers runs to its result, at ${rate.toFixed(0)} frames a second`);
+  noProblems(page);
+}
+
 /** Runs one group of checks with its own server, profile and browser. */
 async function run(check) {
   const work = await mkdtemp(join(tmpdir(), "ultrasonic-smoke-"));
@@ -398,5 +490,7 @@ async function run(check) {
 }
 
 if (SHOTS) await mkdir(SHOTS, { recursive: true });
-await Promise.all([run(checkPages), run(checkSound)]);
+const PARTS = { pages: checkPages, sound: checkSound, quads: checkQuads };
+const only = option("--only");
+await Promise.all((only ? [PARTS[only]] : Object.values(PARTS)).map(run));
 if (!process.exitCode) step("no console errors or warnings");

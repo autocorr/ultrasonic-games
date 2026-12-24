@@ -19,10 +19,6 @@
     .result .code { margin-bottom: calc(var(--space) / 2); font-size: clamp(1.25rem, 6.2vw, 1.75rem); }
     .result .code span { white-space: nowrap; }
     .result p { margin-bottom: calc(var(--space) / 2); }
-    summary { min-height: 48px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
-    summary::before { content: "+"; width: 1.4rem; }
-    details[open] > summary::before { content: "\2212"; }
-    summary::-webkit-details-marker { display: none; }
     label { display: block; font-weight: 600; }
     label.check { display: flex; align-items: center; gap: calc(var(--space) / 2); min-height: 48px; }
     label.check input { width: 1.5rem; height: 1.5rem; }

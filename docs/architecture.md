@@ -82,7 +82,7 @@ site/
   sw.js               offline cache
   manifest.webmanifest
   src/{audio,phy,link,session,diag,ui,shared}/
-  src/games/<id>/     one folder per game
+  src/games/<name>/   one folder per game
 tests/                Node tests
 tools/                simulator, report decoder
 docs/
@@ -316,51 +316,97 @@ export default {
   id: 1,                       // 4-bit game ID, never reused
   name: "…",
   minPlayers: 1, maxPlayers: 6,
-  create({ seed, self, roster, options }) {},  // → state
-  step(state, inputs) {},                      // one tick, 60 per second
-  readNet(state) {},                           // → 24-bit integer, current totals
+  create({ seed, self, roster }) {},           // → state; a roster of one is a solo game
+  step(state, input) {},                       // one tick, 60 per second
+  readNet(state) {},                           // → 24-bit integer, current totals; called once per frame sent
   applyNet(state, sender, phase, bits) {},     // idempotent
-  status(state) {},                            // → { phase, lostAtTick }
+  status(state) {},                            // → { phase, lostAtTick, opponentsLeft }
+  layout(state, size) {},                      // → where things go, with the size of one cell
   render(state, view) {},                      // draws; must not change state
+  tapAt(state, layout, x, y) {},               // → input made by tapping a control, or null
+  makeBot({ seed, self, skill }) {},           // → { play(state) → input }, for practice matches
 }
 ```
 
-- `step` is deterministic: the same seed, inputs and `applyNet` calls at the same ticks give the same state.
+- `step` is deterministic: the same seed, inputs, and `readNet` and `applyNet` calls at the same ticks give the same state.
+  State is plain data, so it can be copied and compared.
+- Each tick leaves in `state.events` what happened, for sound.
 - The game host owns the fixed-step loop, touch input, sound, and all calls to the session.
 - When `phase` is lost, the 24 bits are defined for every game: 8 game-specific bits, then the loss
   time (16 bits, in 0.1 s on the match clock).
 - Hazards must be visible for at least 0.5 s before they take effect.
-- Hazards go to all opponents, so phones never need to agree on a target.
+- A hazard may go to one opponent. Only the sender decides whom, and says so in its state, so phones never need to agree.
+- **Practice:** a match against computer players on one phone. Players exchange only the 24-bit state, in turn, with
+  the delay of real slots and some lost frames, so the rules meet the same conditions as over sound.
 
 ### 8.1 Game 1: falling blocks
 
-Name: **Quads**. It uses familiar falling-block gameplay: the seven
-one-sided four-cell pieces, a 10×20 board, a next-piece preview and a hold slot. Piece shapes and board
-size are data, not code. Presentation follows section 8.3.
+Name: **Quads**. It uses familiar falling-block gameplay: the seven one-sided four-cell pieces, a 10×20 board, six
+next pieces and a hold slot. Piece shapes, turning offsets and board size are data, not code. Presentation follows section 8.3.
+
+**Pieces**
 
 - Same piece order for everyone, dealt from shuffled bags on stream 1.
-- Clearing 1, 2, 3 or 4 rows creates 0, 1, 2 or 4 attack units.
-- Attack first cancels the player's own pending junk, one for one. The rest is added to their running
-  attack total.
-- Each receiver divides incoming attack by (roster size − 1), carrying the remainder, and queues that
-  many junk rows. Total pressure therefore stays similar at any player count.
-- Queued junk enters when a piece locks, at most 8 rows at a time. The gap column comes from stream
-  `16 + sender`, indexed by that sender's junk row number.
-- Blocks that cannot enter the board end the player's game.
+- A turn that does not fit tries four more offsets. Moves made while rows vanish (20 ticks) apply to the next piece.
+- A resting piece locks after 30 ticks. Each move or turn restarts that time, at most 15 times until the piece reaches a new lowest row.
+- A piece that cannot enter, or that locks wholly above the board, ends the player's game. So does junk that pushes blocks
+  more than 20 rows above it.
 
-| Phase | 24-bit state |
+**Speed.** Level *n* falls one row every 60, 50, 40, 30, 20, 10, 8, 6, 4, 2, 1 ticks. Pulled down, a piece falls a row in at most 3 ticks.
+
+- Alone, the level rises every 10 rows.
+- Against others, level 1 lasts until 90 s have passed or half the players or fewer are left. Level 2 follows 10 s later, then one
+  more every 20 s. This ends matches.
+
+**Attack.** A clear is worth the sum of these junk rows, increased by 25% for each badge (at most four), rounded down, and at most 20:
+
+| Part | Rows |
 |---|---|
-| Playing | attack total mod 256 (8), stack height (5), rows cleared mod 256 (8), pending junk, capped at 7 (3) |
-| Lost | attack total mod 256 (8), loss time (16) |
+| 1, 2, 3 or 4 rows cleared | 0, 1, 2, 4 |
+| Instead, with a spin: 1, 2 or 3 rows | 2, 4, 6 |
+| Instead, with a small spin: 1 or 2 rows | 0, 1 |
+| Back to back: four rows or any spin, when the last clear was also one | +1 |
+| Combo: the 2nd, 3rd, … piece in a row to clear | +1, 1, 2, 2, 3, 3, 4, 4, 4, then 5 |
+| Clean board | +4 |
+| 2, 3, 4 or 5 players aiming at you | +1, 3, 5, 7 |
 
-The receiver applies `(new − previous) mod 256`. It ignores an increase above 40 in one update as
-implausible, and the next frame corrects it.
+A spin is a T whose last move was a turn, with at least three of the four corners around its centre filled. It is small if one of the two
+corners it points to is open, unless the turn needed the last offset.
+
+**Junk**
+
+- An attack first cancels the player's own pending junk, oldest first. The rest goes to the players aimed at, shared evenly.
+- At most 12 rows can wait. More are lost.
+- Attacks wait in line, and only the first one's time runs. It passes two warning stages of 150 ticks each, 90 once the
+  speed-up begins, and 30 from level 7. After both, it enters when a piece locks without clearing a row.
+- One attack has one open column, drawn by the receiver from stream `16 + self`. It moves for 3 attacks in 10.
+
+**Aim.** With three or more players, each chooses: a random opponent (new after every attack), everyone aiming at them, whoever has
+most badges, whoever is closest to losing (stack plus pending junk), or one named player. When a choice finds nobody, or that player is
+out, it falls back to random. Random choices use stream `32 + self`.
+
+**Badges.** The player whose junk entered a board last gets the credit when it ends: one badge, plus those its owner held. Each phone works out
+all badges from the loss states it hears.
+
+| Phase | 24-bit state, most significant first |
+|---|---|
+| Playing | player `to` (3), rows sent to `to` so far, mod 128 (7), aim mask (5), stack height (5), pending junk (4) |
+| Lost | credited player, 7 for none (3), badges held (5), loss time (16) |
+
+- The aim mask covers the other five player IDs in ascending order, least significant bit first.
+- Each frame carries the total for one opponent. A total that changed goes first, in up to three frames; otherwise living opponents
+  take turns. A lost frame therefore delays an attack but never loses it.
+- The receiver queues `(new − previous) mod 128`. It believes an increase above 40 only when the next frame for it agrees. If that increase is 64
+  or more, an earlier frame was wrong: it takes the new total and queues nothing.
+- An attack not yet received when its sender loses is dropped.
 
 ### 8.2 Mobile play
 
 - Phones: portrait, one-handed, with targets of at least 48 CSS pixels and no browser gestures during play.
-- Drag to move, tap to rotate, swipe down to drop, swipe up to hold. On-screen buttons are optional.
-- Tablets and laptops: the same layout, scaled and centred. Arrow keys, space and shift also work.
+- Drag to move one column per cell. Tap the right half to turn clockwise, the left half to turn back. Pull down to fall faster,
+  flick down to drop, flick up to hold. Tap an opponent, or the aim button, to aim.
+- Tablets and laptops: the same layout, scaled and centred. Keys: arrows, Z, X, Space, Shift or C, P or Escape, and 1–4 for the aim.
+- Going back, hiding the page or pressing pause stops a solo or practice game; it goes on after a new countdown.
 - 60 frames per second on mid-range phones. Drawing must never delay the modem worker.
 - Colour is never the only way to tell things apart.
 
