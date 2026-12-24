@@ -9,6 +9,8 @@ const TICK_MS = 1000 / 60;
 const MAX_CATCH_UP_TICKS = 15; // after a longer stall, solo and practice games slow down instead
 const COUNTDOWN = 3;
 const COUNT_MS = 700;
+const RESULT_GUARD_MS = 700; // taps meant for the game must not press the result's buttons
+const BACK_STEPS = 2; // history entries during a game: the first Back pauses, the second leaves
 
 const readColors = () => {
   const style = getComputedStyle(document.documentElement);
@@ -34,8 +36,8 @@ function makeAudio() {
 
 /**
  * Plays one match on the full-screen `stage` until the person leaves it.
- * @param {{game: object, match: {state: object, tick: (input: object) => void, place?: () => number}, stage: HTMLElement,
- *   sound: () => boolean, again: () => object, describe: (match: object, outcome: "won"|"lost") => {title: string, lines: string[]},
+ * @param {{game: object, match: {state: object, tick: (input: object) => void, result?: () => {place: number}}, stage: HTMLElement,
+ *   sound: () => boolean, again: () => object, describe: (match: object) => {title: string, lines: string[]},
  *   aimKey?: (n: number) => number|undefined}} options `again` makes the next match
  * @returns {Promise<void>} resolves when the person goes back to the menu
  */
@@ -43,6 +45,7 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
   const canvas = stage.querySelector("canvas");
   const pauseButton = stage.querySelector("[data-pause]");
   const overlay = stage.querySelector("[data-overlay]");
+  const panel = overlay.querySelector("[role=dialog]");
   const title = overlay.querySelector("h2");
   const body = overlay.querySelector("[data-lines]");
   const main = overlay.querySelector("[data-main]");
@@ -53,8 +56,11 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const scheme = matchMedia("(prefers-color-scheme: dark)");
   const controls = new Controls();
-  const ending = new AbortController();
-  const listen = (target, type, handler, options = {}) => target.addEventListener(type, handler, { ...options, signal: ending.signal });
+  const listeners = []; // removed one by one: Safari before 15 has no `signal` option
+  const listen = (target, type, handler, options) => {
+    target.addEventListener(type, handler, options);
+    listeners.push(() => target.removeEventListener(type, handler, options));
+  };
 
   let mode = "counting"; // counting, playing, paused, over
   let countFrom = null;
@@ -64,6 +70,8 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
   let pieces = 0;
   let frame = 0;
   let view = null;
+  let overAt = 0;
+  let depth = window.history.state?.depth ?? 0;
   let sounds = sound() ? openSounds() : null;
   const awake = keepAwake();
 
@@ -84,18 +92,18 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
   }
   const draw = () => game.render(match.state, view);
 
-  function show(heading, lines, mainLabel) {
+  function show(heading, lines, mainLabel, focus) {
     title.textContent = heading;
     body.replaceChildren(...lines.map((line) => Object.assign(document.createElement("p"), { textContent: line })));
     main.textContent = mainLabel;
     overlay.hidden = false;
     pauseButton.hidden = true;
-    main.focus({ preventScroll: true });
+    focus.focus({ preventScroll: true });
   }
   function hideOverlay() {
     overlay.hidden = true;
     pauseButton.hidden = false;
-    main.blur();
+    document.activeElement?.blur();
   }
 
   function startCount() {
@@ -110,14 +118,15 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     mode = "paused";
     count.hidden = true;
     controls.release();
-    show("Paused", [], "Resume");
+    show("Paused", [], "Resume", main);
   }
   function finish(outcome) {
     mode = "over";
+    overAt = performance.now();
     controls.release();
     hear(outcome);
-    const { title: heading, lines } = describe(match, outcome);
-    show(heading, lines, "Play again");
+    const { title: heading, lines } = describe(match);
+    show(heading, lines, "Play again", panel); // not the button: Space may still be on its way to drop a piece
   }
 
   function countDown(now) {
@@ -136,6 +145,7 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     mode = "playing";
     last = now;
     debt = 0;
+    controls.begin(now);
   }
 
   function advance(now) {
@@ -152,7 +162,7 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
         controls.newPiece(now);
       }
       const { phase, opponentsLeft } = game.status(state);
-      if (phase !== 0) return finish(match.place?.() === 1 ? "won" : "lost");
+      if (phase !== 0) return finish(match.result?.().place === 1 ? "won" : "lost");
       if (state.opponents.length && !opponentsLeft) return finish("won");
     }
   }
@@ -169,7 +179,10 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
   return new Promise((resolve) => {
     const leave = () => {
       cancelAnimationFrame(frame);
-      ending.abort();
+      for (const remove of listeners) remove();
+      watcher.disconnect();
+      audio?.context.suspend().catch(() => {});
+      if (depth) history.go(-depth);
       awake.then((lock) => lock.release());
       stage.hidden = true;
       count.hidden = true;
@@ -177,24 +190,33 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
       resolve();
     };
 
-    // Going back pauses a game, and leaves from anywhere else.
-    history.pushState({ game: true }, "");
-    listen(window, "popstate", () => {
-      if (mode === "playing" || mode === "counting") {
-        history.pushState({ game: true }, "");
-        pause();
-      } else leave();
+    // Going back pauses a game, and leaves from anywhere else. Entries are added only after a tap: browsers may skip others.
+    const holdBack = () => {
+      while (depth < BACK_STEPS) history.pushState({ depth: ++depth }, "");
+    };
+    listen(window, "popstate", (e) => {
+      depth = e.state?.depth ?? 0;
+      if (mode === "playing" || mode === "counting") pause();
+      else leave();
     });
-    listen(quit, "click", () => history.back());
-    listen(main, "click", () => {
+    const settled = () => {
+      if (mode !== "over" || performance.now() - overAt >= RESULT_GUARD_MS) return true;
+      panel.focus({ preventScroll: true }); // the early tap has focused a button, which Space would press
+      return false;
+    };
+    const goOn = () => {
+      if (!settled()) return;
       if (sound()) openSounds();
       if (mode === "over") {
         match = again();
         pieces = 0;
         resize();
       }
+      holdBack();
       startCount();
-    });
+    };
+    listen(quit, "click", () => settled() && leave());
+    listen(main, "click", goOn);
     listen(pauseButton, "click", pause);
     listen(document, "visibilitychange", () => document.visibilityState === "hidden" && pause());
     listen(window, "blur", () => controls.release());
@@ -225,12 +247,13 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     listen(window, "keydown", (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.code === "Escape" || e.code === "KeyP") {
-        if (mode === "paused") startCount();
+        if (mode === "paused") goOn();
         else pause();
         return e.preventDefault();
       }
+      if (e.key === "Enter" && mode === "over" && document.activeElement === panel) return goOn();
       if (mode !== "playing" && mode !== "counting") return;
-      const aim = /^Digit[1-9]$/.test(e.code) ? aimKey?.(Number(e.code.at(-1))) : undefined;
+      const aim = /^Digit[1-9]$/.test(e.code) ? aimKey?.(Number(e.code.slice(5))) : undefined;
       if (aim !== undefined && match.state.opponents.length > 1) controls.add({ aim });
       if (!isGameKey(e.code)) return;
       e.preventDefault();
@@ -242,10 +265,10 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     document.documentElement.classList.add("in-game");
     const watcher = new ResizeObserver(resize);
     watcher.observe(stage);
-    ending.signal.addEventListener("abort", () => watcher.disconnect());
     listen(scheme, "change", resize);
     listen(motion, "change", resize);
     resize();
+    holdBack();
     startCount();
     frame = requestAnimationFrame(loop);
   });

@@ -43,11 +43,13 @@ function describeSolo({ state }) {
   };
 }
 
-function describePractice(match, outcome) {
+function describePractice(match) {
   const { state } = match;
+  const { place, draw } = match.result();
+  const rank = ["", "1st", "2nd", "3rd", "4th", "5th", "6th"][place];
   const badges = badgesOf(state, state.self);
   return {
-    title: outcome === "won" ? "You won" : `You came ${["", "1st", "2nd", "3rd", "4th", "5th", "6th"][match.place()]} of ${state.players}`,
+    title: draw ? (place === 1 ? "A draw" : `You tied for ${rank}`) : place === 1 ? "You won" : `You came ${rank} of ${state.players}`,
     lines: [`Sent ${plural(state.sent, "junk row")}, cleared ${state.rows}`, `${time(state.tick)}${badges ? `, ${plural(badges, "badge")}` : ""}`],
   };
 }

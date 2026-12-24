@@ -6,6 +6,7 @@ const START_PX = 10; // less movement than this is a tap
 const FLICK_SPEED = 0.5; // px per ms
 const FLICK_PX = 30;
 const FLICK_WINDOW_MS = 80;
+const REST_MS = 50; // no movement for this long means the finger was still
 const SOFT_AFTER_MS = 160; // a flick is over by then
 const REPEAT_AFTER_TICKS = 10;
 const REPEAT_TICKS = 2;
@@ -19,7 +20,7 @@ export const isGameKey = (code) => code in KEYS;
 
 export class Controls {
   #touches = new Map();
-  #held = new Map(); // key action -> ticks held
+  #held = new Map(); // key code -> ticks held
   #once = {};
   #cell;
   #width;
@@ -46,7 +47,7 @@ export class Controls {
   // ---- Touch ----
 
   down(id, x, y, time) {
-    this.#touches.set(id, { x0: x, y0: y, x, y, time, axis: null, anchorX: x, anchorY: y, since: time, trail: [{ x, y, time }] });
+    this.#touches.set(id, { x0: x, y0: y, x, y, time, axis: null, anchorX: x, anchorY: y, since: time, far: false, spent: false, trail: [{ x, y, time }] });
   }
 
   move(id, x, y, time) {
@@ -54,12 +55,19 @@ export class Controls {
     if (!touch) return;
     Object.assign(touch, { x, y });
     touch.trail.push({ x, y, time });
-    while (touch.trail.length > 2 && time - touch.trail[1].time >= FLICK_WINDOW_MS) touch.trail.shift();
+    while (touch.trail.length > 1 && time - touch.trail[1].time >= FLICK_WINDOW_MS) touch.trail.shift();
 
+    if (!touch.axis && [...this.#touches.values()].some((other) => other !== touch && other.axis)) {
+      // One finger at a time drags; another may still tap.
+      touch.far ||= Math.hypot(x - touch.x0, y - touch.y0) >= START_PX;
+      Object.assign(touch, { anchorX: x, anchorY: y });
+      return;
+    }
     const dx = x - touch.anchorX;
     const dy = y - touch.anchorY;
     if (!touch.axis) {
       if (Math.hypot(dx, dy) < START_PX) return;
+      touch.far = true;
       touch.axis = Math.abs(dx) >= Math.abs(dy) ? "x" : "y";
       touch.since = time;
     } else if (touch.axis === "x" && Math.abs(dy) > 1.5 * this.#cell && Math.abs(dy) > 2 * Math.abs(dx)) {
@@ -72,6 +80,7 @@ export class Controls {
     if (!steps) return;
     touch.anchorX += steps * this.#cell;
     touch.anchorY = y;
+    touch.spent = false; // moving the new piece makes it this gesture's own
     this.add({ shift: steps });
   }
 
@@ -81,11 +90,14 @@ export class Controls {
     if (!touch) return null;
     this.move(id, x, y, time);
     this.#touches.delete(id);
-    if (!touch.axis) return time - touch.time <= TAP_MS ? { x: touch.x0, y: touch.y0 } : null;
-    const from = touch.trail[0];
+    if (!touch.far) return time - touch.time <= TAP_MS ? { x: touch.x0, y: touch.y0 } : null;
+    if (!touch.axis || touch.spent) return null;
+    const [from, next] = touch.trail;
+    // A finger that rested before the flick counts from the start of the window, not of the rest.
+    const start = next && next.time - from.time > REST_MS ? Math.max(from.time, time - FLICK_WINDOW_MS) : from.time;
     const dx = x - from.x;
     const dy = y - from.y;
-    const speed = Math.abs(dy) / Math.max(1, time - from.time);
+    const speed = Math.abs(dy) / Math.max(1, time - start);
     if (speed >= FLICK_SPEED && Math.abs(dy) >= FLICK_PX && Math.abs(dy) > 1.5 * Math.abs(dx)) this.add(dy > 0 ? { drop: true } : { hold: true });
     return null;
   }
@@ -103,18 +115,18 @@ export class Controls {
 
   keyDown(code) {
     const action = KEYS[code];
-    if (!action || this.#held.has(action)) return;
-    this.#held.set(action, 0);
+    if (!action || this.#held.has(code)) return;
     if (action === "left" || action === "right") {
-      this.#held.delete(action === "left" ? "right" : "left"); // the newer key wins
+      for (const other of this.#held.keys()) if (KEYS[other] === "left" || KEYS[other] === "right") this.#held.delete(other); // the newer key wins
       this.add({ shift: action === "left" ? -1 : 1 });
     } else if (action === "clockwise") this.add({ rotate: 1 });
     else if (action === "back") this.add({ rotate: -1 });
     else if (action !== "soft") this.add({ [action]: true });
+    this.#held.set(code, 0);
   }
 
   keyUp(code) {
-    this.#held.delete(KEYS[code]);
+    this.#held.delete(code);
   }
 
   // ---- Each tick ----
@@ -126,22 +138,34 @@ export class Controls {
     this.#once = {};
   }
 
-  /** A finger still pulling down must not rush the next piece. */
+  /** A gesture that began on the last piece must not pull, drop or hold this one. */
   newPiece(time) {
-    for (const touch of this.#touches.values()) if (touch.axis === "y") Object.assign(touch, { anchorY: touch.y, since: time });
+    for (const touch of this.#touches.values()) {
+      Object.assign(touch, { spent: true, trail: [{ x: touch.x, y: touch.y, time }] });
+      if (touch.axis === "y") Object.assign(touch, { anchorY: touch.y, since: time });
+    }
+  }
+
+  /** Play starts after a countdown: fingers and keys already down count, but nothing they did before. */
+  begin(time) {
+    this.#once = {};
+    this.newPiece(time);
+    for (const touch of this.#touches.values()) Object.assign(touch, { anchorX: touch.x, anchorY: touch.y });
   }
 
   /** The input for this tick. */
   take(time) {
     const input = this.#once;
     this.#once = {};
-    for (const [action, by] of [["left", -1], ["right", 1]]) {
-      if (!this.#held.has(action)) continue;
-      const ticks = this.#held.get(action) + 1;
-      this.#held.set(action, ticks);
-      if (ticks > REPEAT_AFTER_TICKS && (ticks - REPEAT_AFTER_TICKS) % REPEAT_TICKS === 0) input.shift = (input.shift ?? 0) + by;
+    let soft = false;
+    for (const [code, before] of this.#held) {
+      const ticks = before + 1;
+      this.#held.set(code, ticks);
+      const by = { left: -1, right: 1 }[KEYS[code]];
+      if (by && ticks > REPEAT_AFTER_TICKS && (ticks - REPEAT_AFTER_TICKS) % REPEAT_TICKS === 0) input.shift = (input.shift ?? 0) + by;
+      soft ||= KEYS[code] === "soft";
     }
-    input.soft = this.#held.has("soft") || [...this.#touches.values()].some((touch) =>
+    input.soft = soft || [...this.#touches.values()].some((touch) =>
       touch.axis === "y" && time - touch.since >= SOFT_AFTER_MS && touch.y - touch.anchorY > this.#cell * 0.8);
     return input;
   }

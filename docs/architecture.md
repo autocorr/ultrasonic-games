@@ -332,6 +332,7 @@ export default {
   State is plain data, so it can be copied and compared.
 - Each tick leaves in `state.events` what happened, for sound.
 - The game host owns the fixed-step loop, touch input, sound, and all calls to the session.
+- When a player falls silent (`L03`), the session calls `applyNet` with phase left and the game's bits for "left without losing".
 - When `phase` is lost, the 24 bits are defined for every game: 8 game-specific bits, then the loss
   time (16 bits, in 0.1 s on the match clock).
 - Hazards must be visible for at least 0.5 s before they take effect.
@@ -341,8 +342,8 @@ export default {
 
 ### 8.1 Game 1: falling blocks
 
-Name: **Quads**. It uses familiar falling-block gameplay: the seven one-sided four-cell pieces, a 10×20 board, six
-next pieces and a hold slot. Piece shapes, turning offsets and board size are data, not code. Presentation follows section 8.3.
+Name: **Quads**. It uses familiar falling-block gameplay: the seven one-sided four-cell pieces, a 10×20 board, up to six
+next pieces as space allows, and a hold slot. Piece shapes, turning offsets and board size are data, not code. Presentation follows section 8.3.
 
 **Pieces**
 
@@ -383,30 +384,36 @@ corners it points to is open, unless the turn needed the last offset.
 
 **Aim.** With three or more players, each chooses: a random opponent (new after every attack), everyone aiming at them, whoever has
 most badges, whoever is closest to losing (stack plus pending junk), or one named player. When a choice finds nobody, or that player is
-out, it falls back to random. Random choices use stream `32 + self`.
+out, attacks go to a random one meanwhile. Random choices use stream `32 + self`.
 
-**Badges.** The player whose junk entered a board last gets the credit when it ends: one badge, plus those its owner held. Each phone works out
-all badges from the loss states it hears.
+**Badges.** The player whose junk entered a board last gets the credit when it ends: one badge, plus those its owner held at that moment. Later
+news never changes a loss. Each phone works out all badges from the loss states it hears.
 
 | Phase | 24-bit state, most significant first |
 |---|---|
 | Playing | player `to` (3), rows sent to `to` so far, mod 128 (7), aim mask (5), stack height (5), pending junk (4) |
-| Lost | credited player, 7 for none (3), badges held (5), loss time (16) |
+| Lost | credited player, 7 for none (3), badges held at the loss (5), loss time (16) |
+| Left | as for lost, with credit 7 and no badges if the player had not lost |
 
 - The aim mask covers the other five player IDs in ascending order, least significant bit first.
 - Each frame carries the total for one opponent. A total that changed goes first, in up to three frames; otherwise living opponents
-  take turns. A lost frame therefore delays an attack but never loses it.
+  take turns. Every fourth frame goes to the one who has waited longest. A lost frame therefore delays an attack but never loses it.
 - The receiver queues `(new − previous) mod 128`. It believes an increase above 40 only when the next frame for it agrees. If that increase is 64
   or more, an earlier frame was wrong: it takes the new total and queues nothing.
 - An attack not yet received when its sender loses is dropped.
 
 ### 8.2 Mobile play
 
-- Phones: portrait, one-handed, with targets of at least 48 CSS pixels and no browser gestures during play.
+- Phones: portrait, one-handed, with targets of at least 48 CSS pixels (opponents: 44 on screens narrower than 360) and no
+  browser gestures during play.
 - Drag to move one column per cell. Tap the right half to turn clockwise, the left half to turn back. Pull down to fall faster,
   flick down to drop, flick up to hold. Tap an opponent, or the aim button, to aim.
+- A gesture belongs to the piece it began on. When that piece locks, the rest of the gesture must not drop, hold or pull the next
+  one. Only one finger drags at a time; another may tap.
+- Drops, holds and moves made during a countdown are ignored. The result ignores taps for its first 0.7 s.
 - Tablets and laptops: the same layout, scaled and centred. Keys: arrows, Z, X, Space, Shift or C, P or Escape, and 1–4 for the aim.
 - Going back, hiding the page or pressing pause stops a solo or practice game; it goes on after a new countdown.
+  Going back again returns to the menu.
 - 60 frames per second on mid-range phones. Drawing must never delay the modem worker.
 - Colour is never the only way to tell things apart.
 

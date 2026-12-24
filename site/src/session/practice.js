@@ -27,10 +27,13 @@ export function makePractice({ game, seed, bots, skill = 1, loss = 0.05, slot = 
     /** The person's own game; the caller steps the rest with `tick`. */
     state: states[0],
 
-    /** The person's place, 1 for the winner. It looks at every game, because a loss takes time to be heard. */
-    place() {
-      const mine = states[0].lostAtTick ?? Infinity;
-      return 1 + states.filter((s, i) => i && (s.lostAtTick ?? Infinity) > mine).length;
+    /**
+     * How the person did. It looks at every game, because a loss takes time to be heard.
+     * @returns {{place: number, draw: boolean}} place 1 is first; equal loss times draw
+     */
+    result() {
+      const [mine, ...others] = states.map((s) => (s.lostAtTick === null ? Infinity : Math.floor(s.lostAtTick / 6)));
+      return { place: 1 + others.filter((t) => t > mine).length, draw: others.includes(mine) };
     },
 
     /** One tick for everyone. @param {object} input the person's */

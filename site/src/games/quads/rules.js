@@ -3,7 +3,7 @@
 
 import { makeStream, randomInt } from "../../shared/random.js";
 import { COLUMNS, JUNK, KIND, LINK, PIECES, ROWS, VISIBLE_ROWS, kicks } from "./pieces.js";
-import { AIM, NOBODY, PHASE, attackOf, attackersOf, badgesOf, junkStage, launch, livingOpponents, newLine, newPeer, nextGap, takeAim } from "./versus.js";
+import { AIM, NOBODY, PHASE, ageJunk, attackOf, attackersOf, badgesOf, launch, livingOpponents, newLine, newPeer, nextGap, takeAim } from "./versus.js";
 
 export const TICKS_PER_SECOND = 60;
 export const PREVIEW = 6;
@@ -31,7 +31,7 @@ export function create({ seed, self = 0, roster = [self] }) {
   const opponents = roster.filter((p) => p !== self).sort((a, b) => a - b);
   const state = {
     self, opponents, players: opponents.length + 1,
-    tick: 0, phase: PHASE.playing, lostAtTick: null, lostTo: NOBODY,
+    tick: 0, phase: PHASE.playing, lostAtTick: null, lostTo: NOBODY, lostBadges: 0,
     board: new Uint16Array(ROWS * COLUMNS), height: 0,
     pieceRandom: makeStream(seed, STREAM.pieces), next: [],
     active: null, held: 0, holdUsed: false,
@@ -91,7 +91,7 @@ export function step(state, input = NO_INPUT) {
     state.speedFrom = state.tick;
     state.events.push({ type: "faster" });
   }
-  if (state.junk.length) state.junk[0].age++;
+  ageJunk(state, speedOf(state).stage);
 
   if (state.clearing) {
     // Moves made while rows vanish apply to the next piece.
@@ -270,14 +270,14 @@ function lock(state) {
   state.height = Math.max(state.height, Math.min(ROWS, highest));
   state.events.push({ type: "lock" });
 
+  if (lowest >= VISIBLE_ROWS) return lose(state);
   const full = [];
   for (let row = lowest; row < Math.min(ROWS, highest); row++) if (isFull(state, row)) full.push(row);
   if (full.length) return clear(state, full, spin);
-  if (lowest >= VISIBLE_ROWS) return lose(state);
 
   state.combo = -1;
   if (spin !== "none") state.notice = { tick: state.tick, rows: 0, spin, sent: 0, cancelled: 0, combo: 0 };
-  if (state.junk.length && junkStage(state.junk[0], speedOf(state).stage) === 2) {
+  if (state.junk[0]?.stage === 2) {
     if (!raise(state, state.junk.shift())) return lose(state);
   }
   spawn(state, deal(state));
@@ -356,6 +356,7 @@ function lose(state) {
   state.phase = PHASE.lost;
   state.lostAtTick = state.tick;
   state.lostTo = state.lastJunkFrom;
+  state.lostBadges = badgesOf(state, state.self); // later news must not change it
   state.active = null;
   state.events.push({ type: "lost" });
 }

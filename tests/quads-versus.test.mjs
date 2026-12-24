@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import quads from "../site/src/games/quads/index.js";
 import { COLUMNS, JUNK } from "../site/src/games/quads/pieces.js";
 import { CLEAR_TICKS, kindOf, speedOf } from "../site/src/games/quads/rules.js";
-import { AIM, attackOf, attackersOf, badgesOf, junkStage, launch, pendingRows, receiveJunk } from "../site/src/games/quads/versus.js";
+import { AIM, attackOf, attackersOf, badgesOf, launch, pendingRows, receiveJunk } from "../site/src/games/quads/versus.js";
 import { makePractice } from "../site/src/session/practice.js";
 
 const { applyNet, readNet, step } = quads;
@@ -55,14 +55,16 @@ test("junk warns for two stages, waits its turn, and enters only on a landing wi
   const s = game(0, [0, 1]);
   receiveJunk(s, 1, 2);
   receiveJunk(s, 1, 3);
-  for (let i = 0; i < 298; i++) step(s, {});
-  assert.equal(junkStage(s.junk[0], speedOf(s).stage), 1);
-  assert.equal(s.junk[1].age, 0);
+  for (let i = 0; i < 149; i++) step(s, {});
+  assert.equal(s.junk[0].stage, 0);
+  for (let i = 0; i < 149; i++) step(s, {});
+  assert.equal(s.junk[0].stage, 1);
+  assert.deepEqual([s.junk[1].stage, s.junk[1].age], [0, 0]);
   s.active.y = 5;
   drop(s);
   assert.equal(s.junk.length, 2, "not yet");
   step(s, {});
-  assert.equal(junkStage(s.junk[0], speedOf(s).stage), 2);
+  assert.equal(s.junk[0].stage, 2);
   const before = s.height;
   drop(s);
   assert.equal(s.junk.length, 1);
@@ -72,7 +74,7 @@ test("junk warns for two stages, waits its turn, and enters only on a landing wi
   assert.equal(bottom.indexOf(0), [...s.board.subarray(COLUMNS, 2 * COLUMNS)].indexOf(0), "one attack has one gap");
 
   // Clearing holds it back.
-  s.junk[0].age = 1000;
+  s.junk[0].stage = 2;
   s.board.fill(0);
   s.board.fill(JUNK, 0, 9);
   s.active = { kind: 1, turn: 1, x: 7, y: 10 };
@@ -86,7 +88,7 @@ test("junk that blocks the way in, or pushes blocks out of the top, ends the gam
   for (const [column, height] of [[4, 18], [0, 30]]) {
     const s = game(0, [0, 1, 2]);
     for (let row = 0; row < height; row++) s.board[row * COLUMNS + column] = JUNK;
-    s.junk.push({ from: 2, rows: 12, age: 1000 });
+    s.junk.push({ from: 2, rows: 12, stage: 2, age: 0 });
     s.active = { kind: 2, turn: 0, x: 8, y: 10 };
     drop(s);
     assert.deepEqual([s.phase, s.lostTo], [1, 2]);
@@ -184,8 +186,12 @@ test("aim: each choice picks the right players, and a dead target is replaced", 
   others[2].phase = 1;
   others[2].lostTo = 1;
   hear();
-  assert.equal(s.aim, AIM.random);
-  assert.ok([1, 2].includes(s.aims[0]));
+  assert.ok([1, 2].includes(s.aims[0]), "someone else for now");
+  others[2].phase = 0;
+  hear();
+  assert.deepEqual(s.aims, [3], "back again");
+  others[2].phase = 1;
+  hear();
   step(s, { aim: AIM.badges });
   assert.deepEqual(s.aims, [1], "the only one with a badge");
 });
@@ -193,7 +199,7 @@ test("aim: each choice picks the right players, and a dead target is replaced", 
 test("badges: a finished player's badges pass on, however often the news is heard", () => {
   const s = game(0);
   const others = [1, 2, 3].map((p) => game(p));
-  const lose = (loser, to) => Object.assign(loser, { phase: 1, lostAtTick: 600, lostTo: to });
+  const lose = (loser, to) => Object.assign(loser, { phase: 1, lostAtTick: 600, lostTo: to, lostBadges: badgesOf(loser, loser.self) });
   lose(others[1], 1); // 2 finished by 1
   tellAll(others[1], s);
   tellAll(others[1], others[0]);
@@ -203,6 +209,162 @@ test("badges: a finished player's badges pass on, however often the news is hear
   tellAll(others[0], s);
   assert.equal(badgesOf(s, 0), 2);
   assert.equal(s.peers[1].lostAt, 100);
+});
+
+test("badges stay as they were at the loss, and outlast the loser leaving", () => {
+  const s = game(0);
+  const [one, two, three] = [1, 2, 3].map((p) => game(p));
+  const lose = (loser, to) => {
+    loser.lastJunkFrom = to;
+    for (let row = 0; row < 30; row++) loser.board[row * COLUMNS + 4] = JUNK;
+    drop(loser);
+    if (loser.phase === 0) drop(loser);
+    assert.equal(loser.phase, 1);
+  };
+  // 1 falls to 2, then 2 falls to junk 1 had sent before. Neither count may chase the other.
+  lose(one, 2);
+  tell(one, two);
+  lose(two, 1);
+  for (let i = 0; i < 10; i++) for (const [from, to] of [[one, two], [two, one], [one, s], [two, s], [one, three], [two, three]]) tell(from, to);
+  assert.deepEqual([one.lostBadges, two.lostBadges], [0, 1]);
+  assert.deepEqual([badgesOf(s, 2), badgesOf(s, 1)], [1, 2]);
+
+  // A rival who holds two badges falls to us and then leaves, or is lost by the link.
+  const us = game(0);
+  applyNet(us, 1, 1, (0 << 21) | (2 << 16) | 50);
+  assert.equal(badgesOf(us, 0), 3);
+  applyNet(us, 1, 2, 7 << 21);
+  assert.equal(badgesOf(us, 0), 3);
+  applyNet(us, 2, 2, 7 << 21);
+  assert.equal(badgesOf(us, 0), 3, "leaving alone gives nobody a badge");
+});
+
+test("constant attacks on one player do not hide an attack on another", () => {
+  const [a, b] = [game(0), game(1)];
+  a.aim = 1;
+  launch(a, 4);
+  for (let i = 0; i < 3; i++) readNet(a); // all lost
+  a.aim = 2;
+  let heard = 0;
+  for (; heard < 12 && !pendingRows(b); heard++) {
+    launch(a, 1);
+    tell(a, b);
+  }
+  assert.equal(pendingRows(b), 4);
+});
+
+test("a solo game has a state to send too", () => {
+  assert.ok(readNet(quads.create({ seed: 1 })) < 2 ** 24);
+});
+
+test("junk close to entering still gives its second warning when the pace jumps", () => {
+  const s = game(0, [0, 1]);
+  s.tick = 90 * 60;
+  s.speedFrom = 0;
+  receiveJunk(s, 1, 2);
+  for (let i = 0; i < 80; i++) step(s, {});
+  assert.equal(s.junk[0].stage, 0);
+  s.speedFrom = -60 * 60; // level 7 and above
+  step(s, {});
+  assert.equal(s.junk[0].stage, 1);
+  for (let i = 0; i < 29; i++) step(s, {});
+  assert.equal(s.junk[0].stage, 1);
+});
+
+test("a clear in play counts combos, back to back, a clean board, attackers and badges", () => {
+  /** Clears `rows` rows with a long piece and returns what was sent. */
+  const clear = (s, rows, { rest = true } = {}) => {
+    s.board.fill(0);
+    for (let row = 0; row < rows; row++) s.board.fill(JUNK, row * COLUMNS, row * COLUMNS + 9);
+    if (rest) s.board[6 * COLUMNS] = JUNK;
+    s.active = { kind: 1, turn: 1, x: 7, y: 10 };
+    const before = s.sent;
+    drop(s);
+    for (let i = 0; i < CLEAR_TICKS; i++) step(s, {});
+    return s.sent - before;
+  };
+  const miss = (s) => {
+    s.board.fill(0);
+    s.active = { kind: 2, turn: 0, x: 0, y: 5 };
+    drop(s);
+  };
+  const s = game(0);
+  assert.equal(clear(s, 4), 4);
+  miss(s);
+  assert.equal(s.combo, -1);
+  assert.equal(clear(s, 4), 5, "back to back");
+  assert.equal(clear(s, 2), 2, "a combo of one");
+  miss(s);
+  assert.equal(clear(s, 4), 4, "the double ended back to back");
+  miss(s);
+  assert.equal(clear(s, 4, { rest: false }), 9, "clean board, and back to back again");
+  miss(s);
+  s.peers[1].aims = [0];
+  s.peers[2].aims = [0];
+  assert.equal(clear(s, 2), 2, "two attackers");
+  miss(s);
+  applyNet(s, 3, 1, (0 << 21) | (1 << 16));
+  assert.equal(clear(s, 2), 3, "and two badges");
+});
+
+test("after an attack, random aim moves on; the weakest counts pending junk; the dead get no frames", () => {
+  const s = game(0, [0, 1, 2, 3, 4, 5]);
+  const aims = new Set();
+  for (let i = 0; i < 40; i++) {
+    launch(s, 1);
+    aims.add(s.aims[0]);
+  }
+  assert.equal(aims.size, 5);
+  s.peers[2].height = 5;
+  s.peers[4].height = 3;
+  s.peers[4].pending = 9;
+  step(s, { aim: AIM.finish });
+  assert.deepEqual(s.aims, [4]);
+  step(s, { aim: AIM.badges });
+  const tied = new Set(Array.from({ length: 40 }, () => (launch(s, 1), s.aims[0])));
+  assert.equal(tied.size, 5, "nobody has a badge, so all are equal");
+  applyNet(s, 1, 1, 7 << 21);
+  applyNet(s, 3, 2, 7 << 21);
+  const to = new Set(Array.from({ length: 40 }, () => readNet(s) >>> 21));
+  assert.deepEqual([...to].sort(), [2, 4, 5]);
+});
+
+test("the open column mostly stays, and sometimes moves", () => {
+  const s = game(0, [0, 1]);
+  const gaps = [];
+  for (let i = 0; i < 300; i++) {
+    s.board.fill(0);
+    s.active = { kind: 2, turn: 0, x: 0, y: 5 };
+    s.junk = [{ from: 1, rows: 1, stage: 2, age: 0 }];
+    drop(s);
+    gaps.push(s.board.subarray(0, COLUMNS).indexOf(0));
+  }
+  const moves = gaps.filter((g, i) => i && g !== gaps[i - 1]).length;
+  assert.ok(moves > 60 && moves < 120, `${moves}`);
+  assert.equal(new Set(gaps).size, COLUMNS);
+});
+
+test("practice loses frames as asked, and equal losses are a draw", () => {
+  const heard = (loss) => {
+    let n = 0;
+    const counting = { ...quads, applyNet: (...args) => { n++; applyNet(...args); } };
+    const match = makePractice({ game: counting, seed: 3, bots: 2, skill: 0, loss });
+    for (let i = 0; i < 3000; i++) match.tick({});
+    return n;
+  };
+  const all = heard(0);
+  assert.ok(Math.abs(heard(0.5) / all - 0.5) < 0.1);
+  const match = makePractice({ game: quads, seed: 3, bots: 2 });
+  const [me, one, two] = match.states;
+  assert.deepEqual(match.result(), { place: 1, draw: true });
+  me.lostAtTick = 600;
+  assert.deepEqual(match.result(), { place: 3, draw: false });
+  one.lostAtTick = 605;
+  assert.deepEqual(match.result(), { place: 2, draw: true });
+  two.lostAtTick = 400;
+  assert.deepEqual(match.result(), { place: 1, draw: true });
+  one.lostAtTick = 500;
+  assert.deepEqual(match.result(), { place: 1, draw: false });
 });
 
 test("the pace rises when half are out or after 90 seconds, and junk then comes sooner", () => {
@@ -244,8 +406,9 @@ test("whole matches with 20% frame loss end, everyone agrees who lost, and junk 
         } else if (s.phase === 0) assert.equal(s.peers[p].total, truth.lines[s.self].total);
       }
     }
-    const placed = match.place();
-    assert.ok(placed >= 1 && placed <= states.length);
+    const { place } = match.result();
+    assert.ok(place >= 1 && place <= states.length);
+    for (const s of states) assert.ok(badgesOf(s, s.self) < states.length || s.phase === 1);
   }
 });
 

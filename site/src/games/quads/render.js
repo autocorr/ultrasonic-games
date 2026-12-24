@@ -3,7 +3,7 @@
 
 import { COLUMNS, JUNK, KIND, LINK, PIECES, ROWS, VISIBLE_ROWS } from "./pieces.js";
 import { CLEAR_TICKS, PREVIEW, TICKS_PER_SECOND, dropDistance, isMarked, isSolo, kindOf, linksOf, speedOf } from "./rules.js";
-import { AIM, MAX_PENDING, PHASE, attackersOf, badgesOf, danger, junkStage } from "./versus.js";
+import { AIM, MAX_PENDING, PHASE, alive, attackersOf, badgesOf, danger } from "./versus.js";
 
 const PAD = 8;
 const STRIP = 52; // opponents, beside the pause button
@@ -46,13 +46,16 @@ const inside = (box, x, y) => x >= box.x && x < box.x + box.w && y >= box.y && y
 /** The input a tap at this place makes, or null if the tap is not on a control. */
 export function tapAt(state, at, x, y) {
   if (at.aim && inside(at.aim, x, y)) {
-    const now = AIMS.findIndex(([id]) => id === state.aim);
+    const now = AIMS.findIndex(([id]) => id === shownAim(state));
     return { aim: AIMS[(now + 1) % AIMS.length][0] };
   }
   const card = at.aim && at.cards.find((c) => inside(c, x, y));
   if (!card) return null;
   return state.peers[card.player].phase === PHASE.playing ? { aim: card.player } : {};
 }
+
+/** Aiming at a player who is out works as random until they are back. */
+const shownAim = (state) => (state.aim < AIM.random && !alive(state, state.aim) ? AIM.random : state.aim);
 
 /** Input for keys 1 to 4. */
 export const aimKey = (n) => AIMS[n - 1]?.[0];
@@ -195,10 +198,9 @@ function drawBoard(state, view) {
 function drawMeter(state, view) {
   const { ctx, layout: at, colors, still } = view;
   const unit = at.board.h / VISIBLE_ROWS;
-  const stageTicks = speedOf(state).stage;
   let row = 0;
   for (const [i, attack] of state.junk.entries()) {
-    const stage = i ? -1 : junkStage(attack, stageTicks);
+    const stage = i ? -1 : attack.stage;
     const blink = stage === 2 && !still && Math.floor(state.tick / 8) % 2 === 1;
     const w = stage < 0 ? 4 : stage < 2 ? 7 : 10;
     const x = at.meter.x + (10 - w) / 2;
@@ -275,7 +277,7 @@ function drawSide(state, view) {
     ctx.lineWidth = 2;
     ctx.strokeRect(x + 1, top + 1, w - 2, h - 2);
     text(ctx, "Aim", x + w / 2, top + 14, 11, colors.muted, { align: "center" });
-    const name = AIMS.find(([id]) => id === state.aim)?.[1] ?? `Player ${state.aim + 1}`;
+    const name = AIMS.find(([id]) => id === shownAim(state))?.[1] ?? `Player ${state.aim + 1}`;
     text(ctx, name, x + w / 2, top + 32, 13, colors.ink, { align: "center", width: w - 6 });
   }
 }

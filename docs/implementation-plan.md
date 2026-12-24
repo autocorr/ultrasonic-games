@@ -226,6 +226,17 @@ distance, place, the site version shown on the page, and each report code, plus 
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
 
+### 2026-12-23: Quads audit and fixes
+- A cold-start auditor ran 420 matches without a crash, hang or lost attack, but found faults in touch input and badges. Fixed:
+  - A flick begun as a piece locked by itself dropped the next piece. So did drops made during the countdown.
+  - A flick after resting the finger did nothing. "Play again" could be pressed by a tap meant for the game.
+  - Badges of players already out kept growing with each frame, against section 6.3. They are now fixed at the loss.
+  - A badge vanished when the loser left. Constant attacks on one player could hide an attack on another. Junk could skip its second warning.
+  - Smaller: ties, two fingers dragging, aim lost after a short dropout, sound left running, history entries added without a tap.
+- **The tests were weak:** 33 of the auditor's 45 deliberate faults went unnoticed. With new tests, all those that still apply to the code are caught.
+  `tools/smoke.mjs --only play` now drives the real play screen.
+- **Open:** Chrome and Safari have not run the game, and gesture limits are guesses until tried by hand.
+
 ### 2026-12-23: Quads, alone and against bots
 - Built the rules, bots, practice match, renderer, controls, sounds and menu. Rules come from the Hard Drop wiki's
   [Tetris 99 page](https://harddrop.com/wiki/Tetris_99). A [second table](https://github.com/tsunamishadow/bonusheroes/blob/master/tetris99.md)

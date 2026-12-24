@@ -42,7 +42,7 @@ export const newPeer = () => ({
   phase: PHASE.playing, height: 0, pending: 0, aims: [],
   total: 0, // rows sent to this phone so far, modulo 128
   suspect: null,
-  lostTo: NOBODY, badges: 0, lostAt: 0, // set once lost
+  lostTo: NOBODY, badges: 0, lostAt: 0, // set once out
 });
 export const newLine = () => ({ total: 0, sends: PRIORITY_SENDS, turn: 0 });
 
@@ -56,7 +56,7 @@ export function badgesOf(state, player) {
   let count = 0;
   for (const p of state.opponents) {
     const peer = state.peers[p];
-    if (p !== player && peer.phase === PHASE.lost && peer.lostTo === player) count += 1 + peer.badges;
+    if (p !== player && peer.phase !== PHASE.playing && peer.lostTo === player) count += 1 + peer.badges;
   }
   return count;
 }
@@ -67,14 +67,13 @@ export function badgesOf(state, player) {
 export function takeAim(state, again = false) {
   const living = livingOpponents(state);
   if (!living.length) return void (state.aims = []);
-  if (state.aim < AIM.random && !living.includes(state.aim)) state.aim = AIM.random; // that player is out
-  if (state.aim < AIM.random) return void (state.aims = [state.aim]);
+  if (living.includes(state.aim)) return void (state.aims = [state.aim]); // otherwise random, until that player is back
 
   let from = living;
   if (state.aim === AIM.attackers) {
     const attackers = attackersOf(state);
     if (attackers.length) return void (state.aims = attackers);
-  } else if (state.aim !== AIM.random) {
+  } else if (state.aim > AIM.random) {
     const value = state.aim === AIM.badges ? (p) => badgesOf(state, p) : (p) => state.peers[p].height + state.peers[p].pending;
     const most = Math.max(...living.map(value));
     from = living.filter((p) => value(p) === most);
@@ -115,12 +114,17 @@ export function launch(state, rows) {
 export function receiveJunk(state, from, rows) {
   const room = Math.min(rows, MAX_PENDING - pendingRows(state));
   if (room <= 0 || state.phase !== PHASE.playing) return;
-  state.junk.push({ from, rows: room, age: 0 });
+  state.junk.push({ from, rows: room, stage: 0, age: 0 });
   state.news.push({ type: "incoming", rows: room, from });
 }
 
-/** 0 counting down, 1 soon, 2 enters when the next piece lands without clearing. Later attacks wait their turn. */
-export const junkStage = (attack, stageTicks) => Math.min(2, Math.floor(attack.age / stageTicks));
+/** One tick for the first attack in line; later ones wait. Stage 0 warns, 1 warns again, 2 enters at the next landing without a clear. */
+export function ageJunk(state, stageTicks) {
+  const first = state.junk[0];
+  if (!first || first.stage === 2 || ++first.age < stageTicks) return;
+  first.stage++;
+  first.age = 0;
+}
 
 /** The open column for the next attack. It usually stays where it was. */
 export function nextGap(state, columns) {
@@ -143,19 +147,19 @@ const playerAt = (sender, bit) => (bit >= sender ? bit + 1 : bit);
  */
 export function readNet(state) {
   if (state.phase !== PHASE.playing) {
-    const time = Math.min(65535, Math.floor((state.lostAtTick ?? state.tick) / 6));
-    return state.lostTo * 2 ** 21 + Math.min(31, badgesOf(state, state.self)) * 65536 + time;
+    return (state.lostTo << 21) | (Math.min(31, state.lostBadges) << 16) | Math.min(65535, Math.floor(state.lostAtTick / 6));
   }
-  const living = livingOpponents(state);
-  let to = state.opponents[0] ?? state.self;
-  for (const p of living) {
-    const a = state.lines[p];
-    const b = state.lines[to];
-    if (!alive(state, to) || a.sends < b.sends || (a.sends === b.sends && a.turn < b.turn)) to = p;
+  // Every fourth frame goes to whoever has waited longest, so constant attacks on one never silence another.
+  const inTurn = ++state.sendTurn % 4 === 0;
+  let to = state.self;
+  let line = newLine();
+  for (const p of livingOpponents(state)) {
+    const other = state.lines[p];
+    const sooner = inTurn || other.sends === line.sends ? other.turn < line.turn : other.sends < line.sends;
+    if (to === state.self || sooner) [to, line] = [p, other];
   }
-  const line = state.lines[to];
   line.sends = Math.min(PRIORITY_SENDS, line.sends + 1);
-  line.turn = ++state.sendTurn;
+  line.turn = state.sendTurn;
   const mask = state.aims.reduce((bits, p) => bits | (1 << place(state.self, p)), 0);
   return (to << 21) | (line.total << 14) | (mask << 9) | (Math.min(31, state.height) << 4) | pendingRows(state);
 }
@@ -166,18 +170,21 @@ export function applyNet(state, sender, phase, bits) {
   if (!peer || !state.opponents.includes(sender)) return;
   const was = peer.phase;
   peer.phase = phase;
-  if (phase === PHASE.lost) {
-    peer.lostTo = bits >>> 21;
-    peer.badges = (bits >>> 16) & 31;
-    peer.lostAt = bits & 65535;
+  if (phase !== PHASE.playing) {
+    // Leaving after a loss does not undo the loss.
+    if (was === PHASE.playing || phase === PHASE.lost) {
+      peer.lostTo = bits >>> 21;
+      peer.badges = (bits >>> 16) & 31;
+      peer.lostAt = bits & 65535;
+    }
     peer.aims = [];
-    if (was !== phase) state.news.push({ type: "out", player: sender, by: peer.lostTo });
-  } else if (phase === PHASE.playing) {
+    if (was === PHASE.playing) state.news.push({ type: "out", player: sender, by: peer.lostTo });
+  } else {
     peer.height = (bits >>> 4) & 31;
     peer.pending = bits & 15;
     peer.aims = [0, 1, 2, 3, 4].filter((bit) => (bits >>> 9) & (1 << bit)).map((bit) => playerAt(sender, bit));
     if (bits >>> 21 === state.self) takeTotal(state, sender, peer, (bits >>> 14) & 127);
-  } else peer.aims = [];
+  }
   takeAim(state);
 }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Runs the real pages in headless Firefox:  node tools/smoke.mjs [--shots DIR] [--dark] [--only pages|sound|quads] [--firefox PATH]
+// Runs the real pages in headless Firefox:  node tools/smoke.mjs [--shots DIR] [--dark] [--only pages|sound|quads|play] [--firefox PATH]
 //
 // Needs Firefox, nothing else: it is driven by WebDriver BiDi over Node's WebSocket. Uses a throwaway
 // profile, Firefox's fake microphone, and output volume 0, so it neither listens nor makes a sound.
@@ -433,6 +433,7 @@ async function checkQuads(page, base) {
   await page.until(visible("#overlay"), "the end of the game");
   assert.match(await page.eval(`document.getElementById("overlay").innerText`), /Game over[^]*Score \d+[^]*Play again/);
   await page.shot("quads-over", PHONE, "viewport");
+  await new Promise((resolve) => setTimeout(resolve, 800)); // the result ignores early taps
   await page.tap("[data-quit]");
   await page.until(visible("#menu"), "the menu");
 
@@ -455,6 +456,107 @@ async function checkQuads(page, base) {
   await page.shot("quads-result", PHONE, "viewport");
   assert.equal(await page.eval(`JSON.parse(localStorage.getItem("ultrasonic-games:quads")).bots`), 5);
   step(`a match against five computers runs to its result, at ${rate.toFixed(0)} frames a second`);
+  noProblems(page);
+}
+
+/** The play screen itself, with a match that records its inputs and can be put into any state. */
+async function checkPlay(page, base) {
+  const { width, height } = PHONE;
+  await page.goto(base);
+  await page.until(`!document.getElementById("solo").disabled`, "the menu");
+  await page.eval(`(async () => {
+    const { play } = await import("./src/ui/play.js");
+    const quads = (await import("./src/games/quads/index.js")).default;
+    const AudioContext = window.AudioContext;
+    window.contexts = [];
+    window.AudioContext = class extends AudioContext { constructor(...a) { super(...a); window.contexts.push(this); } };
+    const make = () => {
+      const state = quads.create({ seed: 1 });
+      window.game = { state, log: [], games: (window.game?.games ?? 0) + 1 };
+      const { log } = window.game;
+      return { state, tick(input) { log.push(input); quads.step(state, input); } };
+    };
+    const button = document.createElement("button");
+    button.id = "begin";
+    button.textContent = "begin";
+    document.body.prepend(button);
+    button.addEventListener("click", () => {
+      window.left = false;
+      play({ game: quads, match: make(), again: make, stage: document.getElementById("stage"), sound: () => true,
+        describe: () => ({ title: "End", lines: [] }) }).then(() => { window.left = true; });
+    });
+  })()`);
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const hidden = (id) => page.eval(`document.getElementById("${id}").hidden`);
+  const playing = async () => {
+    await page.until(`!document.getElementById("count").hidden`, "the countdown");
+    await page.until(`document.getElementById("count").hidden && document.getElementById("overlay").hidden`, "play");
+  };
+  const did = (name) => page.eval(`game.log.reduce((n, i) => n + Number(i.${name} ?? 0), 0)`);
+  const reset = () => page.eval(`void (game.log.length = 0)`);
+  const touch = (x, y) => page.swipe([x, y], [x, y], 0);
+
+  await page.tap("#begin");
+  await page.until(`!document.getElementById("count").hidden`, "the countdown");
+  await page.swipe([200, 300], [200, 480], 80);
+  await page.keys([" "]);
+  await playing();
+  assert.deepEqual([await did("drop"), await page.eval("game.state.pieces")], [0, 0]);
+  await touch(width - 60, height / 2);
+  await pause(100);
+  assert.equal(await did("rotate"), 1);
+  await touch(100, height / 2);
+  await pause(100);
+  assert.equal(await did("rotate"), 0);
+  // The resting piece locks by itself in the middle of a flick.
+  await page.eval(`(async () => { const { dropDistance } = await import("./src/games/quads/rules.js");
+    const { state } = game; state.active.y -= dropDistance(state); state.lowest = state.active.y; state.lockTicks = 22; })()`);
+  await page.swipe([200, 250], [200, 550], 260);
+  await pause(100);
+  assert.deepEqual([await did("drop"), await page.eval("game.state.pieces")], [0, 1]);
+  step("the countdown ignores drops, taps turn by side, and a flick never reaches the next piece");
+
+  await reset();
+  await page.eval(`(() => { const until = performance.now() + 1500; while (performance.now() < until); })()`);
+  await pause(100);
+  const caught = await page.eval("game.log.length");
+  assert.ok(caught < 45, `a stall is not replayed: ${caught} ticks`);
+  await page.eval(`(() => { Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange")); delete document.visibilityState; })()`);
+  assert.equal(await hidden("overlay"), false);
+  await reset();
+  await pause(150);
+  assert.equal(await page.eval("game.log.length"), 0);
+  step("a stall slows the game, and a hidden page pauses it");
+
+  await page.tap("[data-main]");
+  await playing();
+  const lose = () => page.eval(`(() => { game.state.board.fill(8, 0, 9); game.state.board.fill(8, 40, 218);
+    game.state.active.y = 19; game.state.active.x = 3; game.state.lockTicks = 29; game.state.lockMoves = 15; })()`);
+  const play = `(() => { const b = document.querySelector("[data-main]").getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`;
+  await lose();
+  await page.until(`!document.getElementById("overlay").hidden`, "the end");
+  await touch(...(await page.eval(play)).map(Math.round));
+  await page.keys([" ", " "]);
+  await pause(100);
+  assert.equal(await hidden("overlay"), false, "a late tap must not start a new game");
+  await pause(800);
+  await page.keys([" "]);
+  await pause(50);
+  assert.equal(await hidden("overlay"), false, "nor a late Space");
+  await page.keys(["\uE007"]);
+  await playing();
+  assert.equal(await page.eval("game.games"), 2);
+  step("the result stays up through late taps, and Enter plays again");
+
+  await page.tap("#pause");
+  await page.tap("[data-quit]");
+  await page.until("window.left", "leaving");
+  await pause(200);
+  assert.deepEqual(await page.eval(`[location.href, history.state?.depth ?? 0, contexts.map((c) => c.state)]`), [base, 0, ["suspended"]]);
+  await page.keys(["p", " "]);
+  assert.equal(await hidden("stage"), true);
+  step("leaving silences the sound and returns the history to the menu");
   noProblems(page);
 }
 
@@ -490,7 +592,7 @@ async function run(check) {
 }
 
 if (SHOTS) await mkdir(SHOTS, { recursive: true });
-const PARTS = { pages: checkPages, sound: checkSound, quads: checkQuads };
+const PARTS = { pages: checkPages, sound: checkSound, quads: checkQuads, play: checkPlay };
 const only = option("--only");
 await Promise.all((only ? [PARTS[only]] : Object.values(PARTS)).map(run));
 if (!process.exitCode) step("no console errors or warnings");

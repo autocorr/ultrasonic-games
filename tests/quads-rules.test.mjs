@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import quads from "../site/src/games/quads/index.js";
-import { COLUMNS, JUNK, KIND, LINK, PIECES, ROWS, kicks } from "../site/src/games/quads/pieces.js";
+import { COLUMNS, JUNK, KIND, LINK, PIECES, ROWS, VISIBLE_ROWS, kicks } from "../site/src/games/quads/pieces.js";
 import { CLEAR_TICKS, LOCK_MOVES, LOCK_TICKS, fits, kindOf, linksOf, speedOf } from "../site/src/games/quads/rules.js";
 import { makeStream, matchSeed, mix32, random } from "../site/src/shared/random.js";
 
@@ -60,6 +60,23 @@ test("a piece has four linked cells in every direction, and four turns bring it 
   assert.deepEqual(PIECES[KIND.T].turns[1].map((c) => [c.x, c.y]).sort(), [[1, 0], [1, 1], [1, 2], [2, 1]]);
 });
 
+test("kicks match the published tables, both ways", () => {
+  // Copied from the Super Rotation System tables, not from the code: 0>1, 1>2, 2>3, 3>0, then the ways back.
+  const tables = {
+    T: ["00 -10 -11 0-2 -1-2", "00 10 1-1 02 12", "00 10 11 0-2 1-2", "00 -10 -1-1 02 -12",
+      "00 10 1-1 02 12", "00 -10 -11 0-2 -1-2", "00 -10 -1-1 02 -12", "00 10 11 0-2 1-2"],
+    I: ["00 -20 10 -2-1 12", "00 -10 20 -12 2-1", "00 20 -10 21 -1-2", "00 10 -20 1-2 -21",
+      "00 20 -10 21 -1-2", "00 10 -20 1-2 -21", "00 -20 10 -2-1 12", "00 -10 20 -12 2-1"],
+  };
+  const text = (kind, turn, by) => kicks(KIND[kind], turn, by).map(([x, y]) => `${x + 0}${y + 0}`).join(" ");
+  for (const [kind, rows] of Object.entries(tables)) {
+    for (let turn = 0; turn < 4; turn++) {
+      assert.equal(text(kind, turn, 1), rows[turn], `${kind} ${turn} clockwise`);
+      assert.equal(text(kind, (turn + 1) % 4, -1), rows[4 + turn], `${kind} back to ${turn}`);
+    }
+  }
+});
+
 test("kicks: turning back undoes turning, and a long piece climbs off the wall", () => {
   for (const kind of [KIND.T, KIND.I]) {
     for (let turn = 0; turn < 4; turn++) {
@@ -109,6 +126,27 @@ test("moving on the floor delays the lock, but only so many times", () => {
   assert.ok(Math.abs(moves - LOCK_MOVES) <= 1, `${moves}`);
 });
 
+test("reaching a new lowest row gives the moves back", () => {
+  // On a ledge until the moves are nearly used up, then off it and down one row.
+  const s = setUp(["xxxx......", "xxxx......"].slice(0, 1), { kind: "O", x: 2, y: 1 });
+  for (let i = 0; i < LOCK_MOVES - 2; i++) quads.step(s, { shift: i % 2 ? 1 : -1 });
+  s.active.x = 3;
+  quads.step(s, { shift: 1 });
+  wait(s, 60);
+  assert.equal(s.active?.y, 0);
+  for (let i = 0; i < 6; i++) quads.step(s, { shift: i % 2 ? 1 : -1 });
+  assert.equal(s.pieces, 0);
+});
+
+test("a new piece shows on the board at once, in the middle", () => {
+  for (let seed = 0; seed < 20; seed++) {
+    const { active } = quads.create({ seed });
+    const cells = PIECES[active.kind].turns[0].map((c) => [active.x + c.x, active.y + c.y]);
+    assert.equal(Math.min(...cells.map((c) => c[1])), VISIBLE_ROWS - 1);
+    assert.ok([3, 4].includes(Math.min(...cells.map((c) => c[0]))));
+  }
+});
+
 test("hold swaps once per piece", () => {
   const s = quads.create({ seed: 3 });
   const [first, second] = [s.active.kind, s.next[0]];
@@ -152,6 +190,38 @@ test("moves made while rows vanish reach the next piece", () => {
   assert.equal(s.active.x, from + 2);
 });
 
+test("turns and holds made while rows vanish reach the next piece too", () => {
+  const cleared = () => {
+    const s = setUp(["xxxxxxxxx."], { kind: "I", turn: 1, x: 7, y: 5 });
+    quads.step(s, { drop: true });
+    return s;
+  };
+  const turned = cleared();
+  turned.next[0] = KIND.T;
+  quads.step(turned, { rotate: 1 });
+  wait(turned, CLEAR_TICKS);
+  assert.equal(turned.active.turn, 1);
+  const held = cleared();
+  const [first, second] = held.next;
+  quads.step(held, { hold: true });
+  wait(held, CLEAR_TICKS);
+  assert.deepEqual([held.held, held.active.kind], [first, second]);
+});
+
+test("moving after the turn is no longer a spin", () => {
+  const spun = () => {
+    const s = setUp(["..x.......", "..........", "..x......."], { kind: "T", turn: 0, x: 2, y: 5 });
+    Object.assign(s, { spin: "full" });
+    return s;
+  };
+  const slid = spun();
+  quads.step(slid, { shift: 1 });
+  assert.equal(slid.spin, "none");
+  const fell = spun();
+  quads.step(fell, { drop: true });
+  assert.equal(fell.notice, null, "a drop that moves the piece is not a spin");
+});
+
 test("spins: a T turned into a tight place counts, one that is dropped in does not", () => {
   const slot = ["xxx.......", "xx...xxxxx", "xxx.xxxxxx"];
   // Pointing right in the slot, then turned to point down.
@@ -182,6 +252,10 @@ test("the last offset takes a T down under an overhang, for three rows", () => {
   assert.deepEqual([s.active.x, s.active.y, s.spin], [2, 0, "full"]);
   quads.step(s, { drop: true });
   assert.deepEqual([s.notice.rows, s.notice.spin], [3, "full"]);
+  // It counts in full even with one corner in front open.
+  const open = setUp(["...x......", "xxx...xxxx", "xxx.xxxxxx", "xxx..xxxxx", "xxx..xxxxx"], { kind: "T", turn: 0, x: 3, y: 2 });
+  quads.step(open, { rotate: 1 });
+  assert.deepEqual([open.active.x, open.active.y, open.spin], [2, 0, "full"]);
 });
 
 test("a piece that cannot enter, or that locks above the board, ends the game", () => {
@@ -196,6 +270,17 @@ test("a piece that cannot enter, or that locks above the board, ends the game", 
   assert.deepEqual(blocked.board, frozen.board);
 });
 
+test("a piece that locks wholly above the board ends the game, even if it fills a row there", () => {
+  const above = (row20) => {
+    const s = setUp([row20, ...Array(20).fill("xxxxxxxx..")], { kind: "O", x: 0, y: 20 });
+    s.active.x = 0;
+    quads.step(s, { drop: true });
+    return s;
+  };
+  assert.equal(above("..........").phase, 1);
+  assert.equal(above("..xxxxxxxx").phase, 1);
+});
+
 test("alone, the level rises every ten rows and the fall time shrinks to one tick", () => {
   const s = quads.create({ seed: 1 });
   assert.equal(speedOf(s).level, 1);
@@ -203,6 +288,16 @@ test("alone, the level rises every ten rows and the fall time shrinks to one tic
   assert.equal(speedOf(s).level, 2);
   s.rows = 500;
   assert.deepEqual([speedOf(s).level, speedOf(s).fall], [11, 1]);
+});
+
+test("the score grows with the level", () => {
+  const score = (rows) => {
+    const s = setUp(["xxxxxxxxx."], { kind: "I", turn: 1, x: 7, y: 5 });
+    s.rows = rows;
+    quads.step(s, { drop: true });
+    return s.score;
+  };
+  assert.deepEqual([score(0), score(40)], [10, 50]);
 });
 
 test("the same seed and inputs give the same game, and nothing is lost or created", () => {
@@ -236,7 +331,7 @@ test("links always agree between neighbours, whatever is cleared or pushed up", 
   const s = quads.create({ seed: 5, self: 0, roster: [0, 1] });
   const bot = quads.makeBot({ seed: 5, self: 0, skill: 0 });
   for (let i = 0; i < 20000 && s.phase === 0; i++) {
-    if (i % 600 === 599) s.junk.push({ from: 1, rows: 1 + (i % 3), age: 1000 });
+    if (i % 600 === 599) s.junk.push({ from: 1, rows: 1 + (i % 3), stage: 2, age: 0 });
     quads.step(s, bot.play(s));
     for (let row = 0; row < ROWS; row++) {
       for (let x = 0; x < COLUMNS; x++) {

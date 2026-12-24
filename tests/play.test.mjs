@@ -83,6 +83,94 @@ test("a drag can turn into a drop without lifting", () => {
   assert.equal(c.take(400).drop, true);
 });
 
+test("a flick begun on one piece never drops or holds the next", () => {
+  for (const y of [420, 180]) {
+    const c = make();
+    c.down(1, 200, 300, 0);
+    const at = (i) => 300 + ((y - 300) * i) / 6;
+    for (let i = 1; i <= 3; i++) c.move(1, 200, at(i), i * 16);
+    c.newPiece(50);
+    for (let i = 4; i <= 6; i++) c.move(1, 200, at(i), i * 16);
+    c.up(1, 200, y, 97);
+    const input = c.take(100);
+    assert.ok(!input.drop && !input.hold);
+  }
+  // Moving the new piece first makes the gesture its own.
+  const c = make();
+  swipe(c, [100, 300], [100 + CELL, 300], 100, { lift: false });
+  c.newPiece(110);
+  for (let i = 1; i <= 4; i++) c.move(1, 126 + 7 * i, 300, 110 + 16 * i);
+  for (let i = 1; i <= 6; i++) c.move(1, 154, 300 + 16 * i, 180 + 16 * i);
+  c.up(1, 154, 396, 277);
+  assert.equal(c.take(280).drop, true);
+});
+
+test("a flick works however long the finger rested first", () => {
+  for (const rest of [0, 100, 300, 2000]) {
+    const c = make();
+    c.down(1, 200, 300, 0);
+    for (let i = 1; i <= 4; i++) c.move(1, 200, 300 + 20 * i, rest + 15 * i);
+    c.up(1, 200, 380, rest + 61);
+    assert.equal(c.take(rest + 62).drop, true, `${rest} ms`);
+  }
+  // Resting again before lifting is no flick.
+  const c = make();
+  swipe(c, [200, 300], [200, 330], 200, { lift: false });
+  c.up(1, 200, 330, 700);
+  assert.ok(!c.take(701).drop);
+});
+
+test("a countdown forgets what was done, but not what is held", () => {
+  const c = make();
+  swipe(c, [200, 300], [200, 420], 100);
+  c.keyDown("Space");
+  c.keyDown("ArrowLeft");
+  c.down(2, 100, 300, 300);
+  c.begin(1000);
+  assert.deepEqual(c.take(1000), { soft: false });
+  for (let i = 0; i < 12; i++) c.take(1001 + i);
+  assert.equal(c.take(1014).shift ?? c.take(1015).shift, -1);
+  c.keyUp("ArrowLeft");
+  c.move(2, 100 + 2.2 * CELL, 300, 1100);
+  assert.equal(c.take(1100).shift, 2);
+});
+
+test("a second finger may tap, but does not drag as well", () => {
+  const c = make();
+  swipe(c, [100, 300], [100 + CELL, 300], 100, { lift: false });
+  const second = swipe(c, [250, 500], [250 + 4 * CELL, 500], 100, { id: 2, from: 100 });
+  assert.deepEqual([second.shift, second.tap], [0, null]);
+  c.down(3, 300, 500, 300);
+  assert.deepEqual(c.up(3, 300, 500, 350), { x: 300, y: 500 });
+  // Once the first is lifted, the other takes over.
+  c.down(4, 200, 500, 400);
+  c.up(1, 126, 300, 420);
+  c.move(4, 200 + 2.1 * CELL, 500, 500);
+  assert.equal(c.take(500).shift, 2);
+});
+
+test("a pull can turn into a drag, and a slanting sideways flick is not a drop", () => {
+  const c = make();
+  swipe(c, [200, 300], [200, 340], 400, { lift: false });
+  assert.equal(c.take(401).soft, true);
+  c.move(1, 200 + 2.1 * CELL, 345, 500);
+  const input = c.take(500);
+  assert.deepEqual([input.shift, input.soft], [2, false]);
+  assert.ok(!swipe(make(), [100, 300], [170, 370], 100).inputs.at(-1).drop);
+  // And a drag into a pull.
+  swipe(c, [100, 300], [100 + 2 * CELL, 300], 200, { lift: false, id: 5, from: 1000 });
+  c.cancel(1);
+  const d = make();
+  swipe(d, [100, 300], [100 + 2 * CELL, 300], 200, { lift: false });
+  d.move(1, 152, 300 + 2 * CELL, 400);
+  d.move(1, 152, 300 + 2.5 * CELL, 600);
+  assert.equal(d.take(600).soft, true);
+  d.release();
+  assert.equal(d.take(601).soft, false);
+  d.move(1, 300, 300, 700);
+  assert.equal(d.take(700).shift, undefined);
+});
+
 test("keys: one step at once, then repeats; the newer direction wins", () => {
   const c = make();
   c.keyDown("ArrowLeft");
@@ -94,8 +182,10 @@ test("keys: one step at once, then repeats; the newer direction wins", () => {
   c.keyDown("ArrowUp");
   c.keyDown("ArrowDown");
   assert.deepEqual(c.take(22), { shift: 0, rotate: 1, soft: true });
+  c.keyDown("KeyX");
+  assert.equal(c.take(23).rotate, 1, "another key for the same move also counts");
   c.release();
-  assert.deepEqual(c.take(23), { soft: false });
+  assert.deepEqual(c.take(24), { soft: false });
 });
 
 /** Records every drawing call and refuses NaN. */
