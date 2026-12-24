@@ -392,9 +392,9 @@ async function checkQuads(page, base) {
   const UP = "\uE013";
 
   await page.goto(base);
-  await page.until(`!document.getElementById("solo").disabled`, "the menu");
+  await page.until(`!document.getElementById("quads-solo").disabled`, "the menu");
   await page.shot("menu");
-  await page.tap("#solo");
+  await page.tap("#quads-solo");
   await page.until(visible("#count"), "the countdown");
   await page.shot("quads-count", PHONE, "viewport");
   await page.until(`!${visible("#count")}`, "the start");
@@ -423,7 +423,7 @@ async function checkQuads(page, base) {
   step("Quads pauses, resumes, and going back pauses before it leaves");
 
   // Dropping without looking loses quickly.
-  await page.tap("#solo");
+  await page.tap("#quads-solo");
   await page.until(visible("#count"), "the countdown");
   await page.until(`!${visible("#count")}`, "the start");
   for (let i = 0; i < 60 && !(await page.eval(visible("#overlay"))); i++) {
@@ -439,7 +439,7 @@ async function checkQuads(page, base) {
 
   await page.choose("bots", "5");
   await page.choose("skill", "2");
-  await page.tap("#practice");
+  await page.tap("#quads-practice");
   await page.until(`!${visible("#count")}`, "the start");
   await page.eval("window.steps = 0");
   const from = Date.now();
@@ -454,7 +454,7 @@ async function checkQuads(page, base) {
   await page.until(visible("#overlay"), "the end of the match", 60000);
   assert.match(await page.eval(`document.getElementById("overlay").innerText`), /You came \d.. of 6[^]*Sent/);
   await page.shot("quads-result", PHONE, "viewport");
-  assert.equal(await page.eval(`JSON.parse(localStorage.getItem("ultrasonic-games:quads")).bots`), 5);
+  assert.equal(await page.eval(`JSON.parse(localStorage.getItem("ultrasonic-games:settings")).bots`), 5);
   step(`a match against five computers runs to its result, at ${rate.toFixed(0)} frames a second`);
   noProblems(page);
 }
@@ -463,7 +463,7 @@ async function checkQuads(page, base) {
 async function checkPlay(page, base) {
   const { width, height } = PHONE;
   await page.goto(base);
-  await page.until(`!document.getElementById("solo").disabled`, "the menu");
+  await page.until(`!document.getElementById("quads-solo").disabled`, "the menu");
   await page.eval(`(async () => {
     const { play } = await import("./src/ui/play.js");
     const quads = (await import("./src/games/quads/index.js")).default;
@@ -560,6 +560,91 @@ async function checkPlay(page, base) {
   noProblems(page);
 }
 
+/** Trios by touch and keys, on the real play screen, with the game state in reach. */
+async function checkTrios(page, base) {
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const { width, height } = PHONE;
+  await page.goto(base);
+  await page.until(`!document.getElementById("trios-solo").disabled`, "the menu");
+  await page.tap("#trios-practice");
+  await page.until(`!document.getElementById("count").hidden`, "the countdown");
+  await page.shot("trios-count", PHONE, "viewport");
+  await page.until(`document.getElementById("count").hidden`, "the start");
+  await page.eval("history.back()");
+  await page.until(`!document.getElementById("overlay").hidden`, "going back to pause");
+  await page.tap("[data-quit]");
+  await page.until(`!document.getElementById("menu").hidden`, "the menu");
+  step("Trios starts from the menu, pauses and leaves");
+
+  await page.eval(`(async () => {
+    const { play } = await import("./src/ui/play.js");
+    const trios = (await import("./src/games/trios/index.js")).default;
+    const { addSlab } = await import("./src/games/trios/rules.js");
+    const { makePractice } = await import("./src/session/practice.js");
+    const make = () => { const match = makePractice({ game: trios, seed: 4, bots: 3, skill: 1 }); window.game = { state: match.state, match, trios, addSlab }; return match; };
+    const button = document.createElement("button");
+    button.id = "begin";
+    button.textContent = "begin";
+    document.body.prepend(button);
+    button.addEventListener("click", () => play({ game: trios, match: make(), again: make, stage: document.getElementById("stage"),
+      sound: () => true, describe: () => ({ title: "End", lines: [] }) }));
+  })()`);
+  await page.tap("#begin");
+  await page.until(`!document.getElementById("count").hidden`, "the countdown");
+  await page.until(`document.getElementById("count").hidden`, "the start");
+  // The place of a cell on the screen. The canvas fills the stage.
+  const place = async (x, y) => (await page.eval(`(() => { const at = game.trios.layout(game.state, { width: ${width}, height: ${height}, dpr: devicePixelRatio });
+    return [at.board.x + (${x} + 0.5) * at.cell, at.board.y + at.board.h - (${y} + 0.5 + game.state.rise) * at.cell]; })()`)).map(Math.round);
+  const row = (y) => page.eval(`[...game.state.kind.subarray(${y} * 6, ${y} * 6 + 6)]`);
+  const raised = () => page.eval("game.state.raised");
+  const board = [[1, 2, 3, 4, 5, 1], [2, 3, 4, 5, 1, 2], [3, 4, 5, 1, 2, 3]];
+  const reset = () => page.eval(`(() => { const s = game.state; for (const c of [s.kind, s.mode, s.timer, s.chained]) c.fill(0);
+    s.slabs.length = 0; s.kind.set(${JSON.stringify(board.flat())}); s.rise = 0; s.stop = 1e9; s.raising = false; })()`);
+
+  await reset();
+  await page.swipe(await place(0, 2), await place(3, 2), 250);
+  await pause(300);
+  assert.deepEqual(await row(2), [4, 5, 1, 3, 2, 3]);
+  await reset();
+  const [x, y] = await place(2, 2);
+  await page.swipe([x, y], [x + 16, y], 40);
+  await pause(200);
+  assert.deepEqual(await row(2), [3, 4, 1, 5, 2, 3]);
+  await page.swipe([x - 12, y], [x - 12, y], 0);
+  await pause(200);
+  assert.deepEqual(await row(2), [3, 1, 4, 5, 2, 3]);
+  const before = await raised();
+  await page.swipe([x, y], [x, y - 120], 80);
+  await pause(400);
+  assert.equal(await raised(), before + 1);
+  step("Trios: a swipe carries a block, a short swipe and a tap swap one, an upward flick raises one row");
+
+  await reset();
+  await page.keys(["\uE014", " "]); // makes the frame appear
+  await pause(150);
+  assert.ok(await page.eval("game.state.cursor !== null"));
+  await page.shot("trios-keys", PHONE, "viewport");
+  await page.eval(`(() => { const s = game.state; s.cursor = null; s.stop = 0;
+    game.addSlab(s, { x: 0, y: 14, w: 6, h: 2, from: 1 }); s.junk.push({ from: 2, rows: 3, stage: 1, age: 0 }, { from: 1, rows: 4, stage: 0, age: 0 });
+    s.kind.set([1, 1, 2, 1, 5, 3], 18); })()`);
+  await pause(700);
+  await page.swipe(await place(3, 3), await place(2, 3), 80);
+  await pause(250);
+  await page.shot("trios-clearing", PHONE, "viewport");
+  await pause(850);
+  await page.shot("trios-opening", PHONE, "viewport");
+  await page.eval("(() => { window.steps = 0; const f = () => { window.steps++; requestAnimationFrame(f); }; f(); })()");
+  await pause(2000);
+  step(`Trios draws at ${Math.round((await page.eval("window.steps")) / 2)} frames a second`);
+  await page.eval(`(() => { const s = game.state; for (let i = 0; i < 72; i++) { s.kind[i] = 1 + (i % 6 + 2 * Math.floor(i / 6)) % 5; s.mode[i] = s.timer[i] = 0; }
+    s.slabs.length = 0; s.junk.length = 0; s.stop = 0; })()`);
+  await pause(900);
+  await page.shot("trios-top", PHONE, "viewport");
+  await page.until(`!document.getElementById("overlay").hidden`, "the loss", 20000);
+  step("Trios ends when the stack stays at the top");
+  noProblems(page);
+}
+
 /** Runs one group of checks with its own server, profile and browser. */
 async function run(check) {
   const work = await mkdtemp(join(tmpdir(), "ultrasonic-smoke-"));
@@ -592,7 +677,7 @@ async function run(check) {
 }
 
 if (SHOTS) await mkdir(SHOTS, { recursive: true });
-const PARTS = { pages: checkPages, sound: checkSound, quads: checkQuads, play: checkPlay };
+const PARTS = { pages: checkPages, sound: checkSound, quads: checkQuads, trios: checkTrios, play: checkPlay };
 const only = option("--only");
 await Promise.all((only ? [PARTS[only]] : Object.values(PARTS)).map(run));
 if (!process.exitCode) step("no console errors or warnings");

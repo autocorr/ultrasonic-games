@@ -1,55 +1,106 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Attacks, junk, aiming and the 24-bit network state (architecture section 8.1).
+// What versus games have in common: junk in waiting, aiming, badges, the pace, and the 24-bit network state
+// (architecture section 8.1).
 
-import { random, randomInt } from "../../shared/random.js";
-import { VISIBLE_ROWS } from "./pieces.js";
+import { makeStream, randomInt } from "../../shared/random.js";
 
 export const PHASE = { playing: 0, lost: 1, left: 2 };
 /** Aim choices. A number from 0 to 5 aims at that player. */
 export const AIM = { random: 8, attackers: 9, badges: 10, finish: 11 };
 export const NOBODY = 7;
 
-export const MAX_PENDING = 12;
+export const MAX_PENDING = 12; // whole rows
 export const MAX_SENT = 20;
 const MAX_BADGES = 4; // 25% each
-const NEW_GAP_CHANCE = 0.3;
 /** A bigger jump in one frame is believed only once a second frame agrees. */
 const MAX_JUMP = 40;
 /** A new attack total goes first until it has been sent this often. */
 const PRIORITY_SENDS = 3;
 const TOTAL_RANGE = 128;
 
-const PLAIN = [0, 0, 1, 2, 4];
-const SPIN = [0, 2, 4, 6];
-const MINI = [0, 0, 1, 2];
-const COMBO = [0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 5];
 const UNDER_ATTACK = [0, 0, 1, 3, 5, 7];
+const SPEED_UP_TICKS = 90 * 60;
 
-/**
- * Junk rows one clear is worth, before it cancels anything.
- * @param {{rows: number, spin?: "none"|"mini"|"full", combo?: number, backToBack?: boolean, perfect?: boolean,
- *   attackers?: number, badges?: number}} clear `combo` is 0 for the first clear in a row
- */
-export function attackOf({ rows, spin = "none", combo = 0, backToBack = false, perfect = false, attackers = 0, badges = 0 }) {
-  if (!rows) return 0;
-  const base = (spin === "full" ? SPIN : spin === "mini" ? MINI : PLAIN)[rows];
-  const sum = base + COMBO[Math.min(combo, COMBO.length - 1)] + (backToBack ? 1 : 0) + (perfect ? 4 : 0)
-    + UNDER_ATTACK[Math.min(attackers, UNDER_ATTACK.length - 1)];
+const STREAM = { junk: 16, aim: 32 }; // plus the player's ID
+
+/** What an attack becomes with the bonuses for players aiming at you and for badges. */
+export function strengthen(rows, { attackers = 0, badges = 0 }) {
+  const sum = rows + UNDER_ATTACK[Math.min(attackers, UNDER_ATTACK.length - 1)];
   return Math.min(MAX_SENT, Math.floor((sum * (4 + Math.min(badges, MAX_BADGES))) / 4));
 }
 
-export const newPeer = () => ({
+/**
+ * The part of a game's state that this module works on.
+ * @param {{seed: number, self?: number, roster?: number[]}} options as given to the game
+ * @param {{perRow?: number, joins?: boolean}} [junk] `perRow` is how many units of junk make one row; `joins` adds
+ *   a new attack to the last one waiting if both are from the same player and it has not begun its second warning
+ */
+export function newVersus({ seed, self = 0, roster = [self] }, { perRow = 1, joins = false } = {}) {
+  const opponents = roster.filter((p) => p !== self).sort((a, b) => a - b);
+  const state = {
+    self, opponents, players: opponents.length + 1,
+    tick: 0, phase: PHASE.playing, lostAtTick: null, lostTo: NOBODY, lostBadges: 0,
+    speedFrom: null, sent: 0,
+    perRow, joins, junk: [], junkRandom: makeStream(seed, STREAM.junk + self), lastJunkFrom: NOBODY,
+    aim: AIM.random, aims: [], aimRandom: makeStream(seed, STREAM.aim + self), oddShare: 0,
+    peers: [], lines: [], sendTurn: 0,
+    // What happened: `news` arrives between ticks and joins the next tick's `events`.
+    news: [], events: [],
+  };
+  for (const p of opponents) {
+    state.peers[p] = newPeer();
+    state.lines[p] = newLine();
+  }
+  takeAim(state);
+  return state;
+}
+
+export const isSolo = (state) => state.opponents.length === 0;
+
+/** Starts a tick: takes in news and the aim, and begins the speed-up. @returns {boolean} whether play goes on */
+export function beginTick(state, input) {
+  state.events = state.news;
+  state.news = [];
+  state.tick++;
+  if (state.phase !== PHASE.playing) return false;
+  if (input.aim !== undefined && input.aim !== state.aim) {
+    state.aim = input.aim;
+    takeAim(state, true);
+  }
+  if (state.speedFrom === null && !isSolo(state)
+    && (state.tick >= SPEED_UP_TICKS || (livingOpponents(state).length + 1) * 2 <= state.players)) {
+    state.speedFrom = state.tick;
+    state.events.push({ type: "faster" });
+  }
+  return true;
+}
+
+/** The level in a match: 1 until the speed-up, 2 after ten more seconds, then one more every 20. */
+export const matchLevel = (state) => (state.speedFrom === null ? 1 : 1 + Math.floor(((state.tick - state.speedFrom) / 60 + 10) / 20));
+/** How long each warning lasts. */
+export const warningTicks = (state, level) => (state.speedFrom === null ? 150 : level < 7 ? 90 : 30);
+
+export function lose(state) {
+  state.phase = PHASE.lost;
+  state.lostAtTick = state.tick;
+  state.lostTo = state.lastJunkFrom;
+  state.lostBadges = badgesOf(state, state.self); // later news must not change it
+  state.events.push({ type: "lost" });
+}
+
+const newPeer = () => ({
   phase: PHASE.playing, height: 0, pending: 0, aims: [],
   total: 0, // rows sent to this phone so far, modulo 128
   suspect: null,
   lostTo: NOBODY, badges: 0, lostAt: 0, // set once out
 });
-export const newLine = () => ({ total: 0, sends: PRIORITY_SENDS, turn: 0 });
+const newLine = () => ({ total: 0, sends: PRIORITY_SENDS, turn: 0 });
 
 export const alive = (state, player) => state.peers[player]?.phase === PHASE.playing;
 export const livingOpponents = (state) => state.opponents.filter((p) => alive(state, p));
 export const attackersOf = (state) => livingOpponents(state).filter((p) => state.peers[p].aims.includes(state.self));
-export const pendingRows = (state) => state.junk.reduce((sum, { rows }) => sum + rows, 0);
+const pendingUnits = (state) => state.junk.reduce((sum, { rows }) => sum + rows, 0);
+export const pendingRows = (state) => Math.ceil(pendingUnits(state) / state.perRow);
 
 /** Badges a player holds: one for each player they finished, plus the badges those players held. */
 export function badgesOf(state, player) {
@@ -84,7 +135,7 @@ export function takeAim(state, again = false) {
 
 // ---- Junk ---------------------------------------------------------------------
 
-/** Cancels own pending junk, then sends the rest. @returns {{cancelled: number, sent: number}} */
+/** Cancels own pending junk, then sends the rest. All in units of junk. @returns {{cancelled: number, sent: number}} */
 export function launch(state, rows) {
   let left = rows;
   while (left && state.junk.length) {
@@ -96,6 +147,7 @@ export function launch(state, rows) {
   const cancelled = rows - left;
   takeAim(state);
   if (!left || !state.aims.length) return { cancelled, sent: 0 };
+  state.sent += left;
   // Several targets share the attack; the odd rows go to a different one each time.
   const n = state.aims.length;
   state.aims.forEach((player, i) => {
@@ -112,9 +164,11 @@ export function launch(state, rows) {
 
 /** Queues junk from another player, up to the most that can wait. */
 export function receiveJunk(state, from, rows) {
-  const room = Math.min(rows, MAX_PENDING - pendingRows(state));
+  const room = Math.min(rows, MAX_PENDING * state.perRow - pendingUnits(state));
   if (room <= 0 || state.phase !== PHASE.playing) return;
-  state.junk.push({ from, rows: room, stage: 0, age: 0 });
+  const last = state.junk.at(-1);
+  if (state.joins && last?.from === from && last.stage === 0) last.rows += room;
+  else state.junk.push({ from, rows: room, stage: 0, age: 0 });
   state.news.push({ type: "incoming", rows: room, from });
 }
 
@@ -124,15 +178,6 @@ export function ageJunk(state, stageTicks) {
   if (!first || first.stage === 2 || ++first.age < stageTicks) return;
   first.stage++;
   first.age = 0;
-}
-
-/** The open column for the next attack. It usually stays where it was. */
-export function nextGap(state, columns) {
-  if (state.gap < 0) state.gap = randomInt(state.gapRandom, columns);
-  else if (random(state.gapRandom) < NEW_GAP_CHANCE) {
-    state.gap = (state.gap + 1 + randomInt(state.gapRandom, columns - 1)) % columns;
-  }
-  return state.gap;
 }
 
 // ---- Network state ------------------------------------------------------------
@@ -199,6 +244,3 @@ function takeTotal(state, sender, peer, total) {
   // Going backwards means an earlier frame was wrong: start again from here.
   if (jump && jump < TOTAL_RANGE / 2) receiveJunk(state, sender, jump);
 }
-
-/** How full a stack looks, 0 to 1. */
-export const danger = (height) => Math.min(1, height / VISIBLE_ROWS);

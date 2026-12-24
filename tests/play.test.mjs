@@ -3,11 +3,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import quads from "../site/src/games/quads/index.js";
-import { aimKey, describeClear } from "../site/src/games/quads/render.js";
-import { AIM } from "../site/src/games/quads/versus.js";
+import { describeClear } from "../site/src/games/quads/render.js";
+import { aimKey } from "../site/src/games/shared/view.js";
+import { AIM } from "../site/src/games/shared/versus.js";
 import { makePractice } from "../site/src/session/practice.js";
-import { Controls } from "../site/src/ui/controls.js";
+import { Controls } from "../site/src/games/quads/controls.js";
 import { soundFor } from "../site/src/ui/sounds.js";
+import { colors, fakeCanvas } from "./fake-canvas.mjs";
 
 const CELL = 26;
 const make = () => new Controls({ cell: CELL, width: 360 });
@@ -39,9 +41,9 @@ test("a tap is reported, and turns by side", () => {
   const c = make();
   c.down(1, 300, 400, 0);
   assert.deepEqual(c.up(1, 303, 402, 90), { x: 300, y: 400 });
-  c.turnAt(300);
+  c.tapped(300);
   assert.equal(c.take(100).rotate, 1);
-  c.turnAt(20);
+  c.tapped(20);
   assert.equal(c.take(120).rotate, -1);
   c.down(1, 300, 400, 0);
   assert.equal(c.up(1, 300, 400, 900), null, "a long press does nothing");
@@ -187,25 +189,6 @@ test("keys: one step at once, then repeats; the newer direction wins", () => {
   c.release();
   assert.deepEqual(c.take(24), { soft: false });
 });
-
-/** Records every drawing call and refuses NaN. */
-function fakeCanvas() {
-  const calls = [];
-  const target = {};
-  const ctx = new Proxy(target, {
-    get: (_, name) => target[name] ?? ((...args) => {
-      for (const a of args.flat()) if (typeof a === "number") assert.ok(Number.isFinite(a), `${String(name)}(${args})`);
-      calls.push([name, ...args]);
-      return { width: 50 };
-    }),
-    set: (_, name, value) => {
-      target[name] = value;
-      return true;
-    },
-  });
-  return { ctx, calls };
-}
-const colors = { bg: "#fff", ink: "#000", muted: "#555", line: "#ccc", accents: ["#1", "#2", "#3", "#4"], pieces: ["#a", "#b", "#c", "#d", "#e", "#f", "#g"] };
 
 test("everything fits on every screen, on whole device pixels, with controls of 48 px", () => {
   for (const [width, height] of [[320, 480], [360, 560], [360, 740], [390, 660], [740, 330], [820, 1100], [1920, 950]]) {

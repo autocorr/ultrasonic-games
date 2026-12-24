@@ -304,7 +304,7 @@ test("site files carry the license, use relative URLs and name no commercial gam
     }
     // A leading slash breaks under /<repository>/.
     assert.doesNotMatch(text, /(?:href|src)="\/|url\(\s*["']?\/|from\s+["']\/|"start_url":\s*"\//, path);
-    assert.doesNotMatch(text, /tetris|tetrimino|tetromino|galaga|meteos|puzzle bobble|bust-a-move/i, path);
+    assert.doesNotMatch(text, /tetris|tetrimino|tetromino|panel de pon|puzzle league|galaga|meteos|puzzle bobble|bust-a-move/i, path);
     assert.doesNotMatch(text, /SharedArrayBuffer/, path);
   }
 });

@@ -15,7 +15,7 @@ we did. If work here shows the contract is wrong, change the architecture first 
 | M4 Falling blocks, solo | Built 2026-12-23; tested only in Node and headless Firefox | Tuning on real phones |
 | M5 Versus | Rules and bots built 2026-12-23; not connected to sound | M3, M4 |
 | M6 Hardening | Not started | M5 |
-| M7 More games | Not started | M6 |
+| M7 More games | *Trios* built 2026-12-23, solo and against bots; tested only in Node and headless Firefox | Tuning on real phones; M5 for real matches |
 
 ## Decisions
 
@@ -30,6 +30,8 @@ we did. If work here shows the contract is wrong, change the architecture first 
 | D7 | Personal, non-commercial project for friends; no work aimed at scale or a wide range of devices | 2026-12-23 |
 | D8 | Use the lowest transmit level that gives a reliable link; ask for moderate, not maximum, media volume | 2026-12-23 |
 | D9 | *Quads* follows the versus rules of Tetris 99 where they fit 2–6 players; name, look, sound and wording stay original (D1) | 2026-12-23 |
+| D10 | Game 2 is *Trios*: block swapping in the manner of Tetris Attack, with the same versus rules as *Quads* | 2026-12-23 |
+| D11 | What two games need lives in one shared place (architecture section 8.1), moved there when the second needs it, not before | 2026-12-23 |
 
 ### Test devices
 
@@ -56,7 +58,7 @@ Two phrases in the original project notes were interpreted: "highest latency" as
 | K1 | **iPhones may play through their built-in call speaker (the quiet one above the screen, used for phone calls) instead of the loudspeaker, or crackle, while the microphone is open.** This could stop iPhones from working at all | [WebKit 326286](https://bugs.webkit.org/show_bug.cgi?id=326286), open: on iOS 27, echo cancellation on crackles; off is clean, but several reports say output moves to the call speaker. One reporter still got the loudspeaker | Test first (Gate 1), across all audio paths |
 | K2 | Some phones may filter or attenuate the band | Published iPhone 7/8 measurements show loss above about 19 kHz ([SonicPACT](https://arxiv.org/pdf/2012.04770)). A WebKit low-pass with echo cancellation off was [reported fixed](https://bugs.webkit.org/show_bug.cgi?id=192932) | `LOOP` sweep; lower the band if needed |
 | K3 | Strong echo when phones do not face each other | All profiles fail in the simulated "hard" room | Placement guidance in the lobby; profile R; range limit |
-| K4 | Copyright or trade-dress claim over a close Tetris copy | [Tetris v. Xio](https://docs.justia.com/cases/federal/district-courts/new-jersey/njdce/3:2009cv06115/235418/61) (2012) protected expression such as piece shapes, board dimensions and bright piece style, but not the rules | Decision D1 and architecture section 8.3: original look, and pieces drawn as single outlines. The standard shapes and 10×20 board remain, so some risk does too, accepted for a small non-commercial project (D7); both are data and easy to change. Not legal advice |
+| K4 | Copyright or trade-dress claim over a close Tetris copy | [Tetris v. Xio](https://docs.justia.com/cases/federal/district-courts/new-jersey/njdce/3:2009cv06115/235418/61) (2012) protected expression such as piece shapes, board dimensions and bright piece style, but not the rules | Decision D1 and architecture section 8.5: original look, and pieces drawn as single outlines. The standard shapes and 10×20 board remain, so some risk does too, accepted for a small non-commercial project (D7); both are data and easy to change. Not legal advice |
 | K5 | Clicks or tones audible, especially to children and pets | Many younger people hear 17–19 kHz | Single tone, smooth ramps, user-visible notice; ask testers |
 | K6 | iOS may delete offline files after about a week without use | Safari storage policy (from memory; confirm in M6) | Ask players to install to the home screen |
 
@@ -172,7 +174,7 @@ Conclusions from the first model, which the second bears out:
 ### M4 Falling blocks, solo
 Can run alongside M1–M3.
 - [x] Rules engine with deterministic replay tests
-- [x] Shared style: palette, themes, shapes and generated sound (architecture section 8.3)
+- [x] Shared style: palette, themes, shapes and generated sound (architecture section 8.5)
 - [x] Touch and keyboard controls, single-outline piece renderer
 - [x] Solo play
 - [ ] Tuning on phones: drag distance, flick speed, drop mistakes, frame rate
@@ -194,8 +196,20 @@ Can run alongside M1–M3.
 - [ ] Accessibility, battery and heat over 30 minutes
 
 ### M7 More games
-Candidates that suit delayed hazards: panel swapping, bubble shooting, block launching, fixed shooter.
-Each needs only a game folder and a 24-bit state definition.
+- [x] Shared versus rules, display, menu and settings taken out of *Quads* (architecture section 8.1)
+- [x] *Trios*: rules, touch and keys, drawing, bots, solo and practice
+- [x] Cold audit; its findings fixed
+- [ ] Tuning *Trios* on phones: swipe distance, rise speed, wrong swaps, frame rate. Does a swipe that begins in the first column
+  trigger the phone's own Back gesture? If so, widen the left margin or put the side column there
+
+Further candidates that suit delayed hazards: bubble shooting, block launching, fixed shooter. For each new game:
+
+1. Write its rules as a section of the architecture, with what a clear is worth and how junk enters.
+2. Build the folder against the interface: rules, controls, drawing, bot, `index.js`. Add a panel and one line to the menu.
+3. If it needs something only another game has, move that to `src/games/shared/` first, and show that the other game still plays the same.
+4. Test: random play never breaks the board, whole bot matches end under 20% frame loss, drawing never changes state, the layout fits every screen.
+
+Not yet shared, to decide when a third game or M5 needs it: gesture recognition, and the lobby's choice of game.
 
 ## Testing
 
@@ -225,6 +239,18 @@ distance, place, the site version shown on the page, and each report code, plus 
 ## Worklog
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
+
+### 2026-12-23: *Trios*, and what games share
+- The user asked for a second game and whether the parts games share were planned. They were only in part: M7 claimed a game needs just a folder,
+  while aiming, badges, warnings, opponents and touch input sat inside *Quads*. They are now shared (architecture section 8.1). Six bot
+  matches of *Quads* played out exactly as in the released version.
+- *Trios* is played by touching the block itself, not by moving a frame. Its blocks are shapes without marks, as the user did not want marks in *Quads*.
+- Tuned with bots: matches last about half a minute between two hard ones and up to 5 minutes otherwise. At first a solo game never ended, because every clear stopped the rise. Pauses now shrink with the level.
+- The margin against a shaky finger was only 5 pixels; a test found it. It is now about 9.
+- A cold audit found that a block wiggled in the air stopped the match for ever, that any clear during a chain counted as a link, that a raise
+  pressed during a clear was lost, and that taps failed when the thumb rolled 10 pixels. All fixed, with a test for each. It also found rules that
+  no test covered; they now have tests. It confirmed that *Quads* is unchanged.
+- Not tested on any phone yet.
 
 ### 2026-12-23: Piece colours instead of marks
 - At the user's request, pieces no longer carry a dot, bar or ring. Each has its own colour instead, in light and dark.

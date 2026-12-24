@@ -4,7 +4,7 @@
 import { makeStream, random, randomInt } from "../../shared/random.js";
 import { COLUMNS, KIND, PIECES, ROWS } from "./pieces.js";
 import { dropDistance, fits, speedOf } from "./rules.js";
-import { AIM } from "./versus.js";
+import { AIM } from "../shared/versus.js";
 
 /** `think` is ticks before the first move, `pace` ticks between moves, `slip` the chance of a poor choice. */
 export const SKILLS = [

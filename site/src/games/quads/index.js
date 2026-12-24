@@ -2,9 +2,11 @@
 // Quads: the game interface (architecture section 8).
 
 import { makeBot } from "./bot.js";
-import { layout, render, tapAt } from "./render.js";
-import { create, step } from "./rules.js";
-import { applyNet, livingOpponents, readNet } from "./versus.js";
+import { applyNet, livingOpponents, readNet } from "../shared/versus.js";
+import { tapAt } from "../shared/view.js";
+import { Controls } from "./controls.js";
+import { layout, render } from "./render.js";
+import { create, speedOf, step } from "./rules.js";
 
 export default {
   id: 1,
@@ -19,5 +21,8 @@ export default {
   layout,
   render,
   tapAt,
+  makeControls: () => new Controls(),
+  summary: ({ rows }) => `${rows} ${rows === 1 ? "row" : "rows"} cleared`,
+  level: (state) => speedOf(state).level,
   makeBot,
 };

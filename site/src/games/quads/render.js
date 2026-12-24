@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Draws Quads on a canvas in the shared style (architecture section 8.3). Never changes the game state.
+// Draws Quads on a canvas in the shared style (architecture section 8.5). Never changes the game state.
 
 import { COLUMNS, JUNK, KIND, LINK, PIECES, ROWS, VISIBLE_ROWS } from "./pieces.js";
-import { CLEAR_TICKS, PREVIEW, TICKS_PER_SECOND, dropDistance, isSolo, kindOf, linksOf, speedOf } from "./rules.js";
-import { AIM, MAX_PENDING, PHASE, alive, attackersOf, badgesOf, danger } from "./versus.js";
+import { CLEAR_TICKS, PREVIEW, TICKS_PER_SECOND, dropDistance, kindOf, linksOf, speedOf } from "./rules.js";
+import { PAD, PAUSE, STRIP, cardBoxes, drawAim, drawCard, drawMeter, text } from "../shared/view.js";
+import { isSolo } from "../shared/versus.js";
 
-const PAD = 8;
-const STRIP = 52; // opponents, beside the pause button
-const PAUSE = 48;
 const LABEL = 16;
 const NOTICE_TICKS = 1.2 * TICKS_PER_SECOND;
-const AIMS = [[AIM.random, "Random"], [AIM.attackers, "Attackers"], [AIM.badges, "Badges"], [AIM.finish, "Weakest"]];
 
 /**
  * Where everything goes, in CSS pixels, on whole device pixels.
@@ -34,31 +31,9 @@ export function layout(state, { width, height, dpr = 1 }) {
   side.y = board.y;
   side.h = board.h;
 
-  const from = PAD + PAUSE + PAD;
-  const cardWidth = Math.min(120, (width - from - PAD + 4) / Math.max(1, state.opponents.length) - 4);
-  const cards = state.opponents.map((player, i) => ({ player, x: snap(from + i * (cardWidth + 4)), y: PAD / 2, w: snap(cardWidth), h: PAUSE }));
   const aim = state.opponents.length > 1 ? { x: side.x, y: side.y + side.h - PAUSE, w: side.w, h: PAUSE } : null;
-  return { cell, dpr, board, meter: { x: left, w: meter }, side, cards, aim };
+  return { cell, dpr, rows: VISIBLE_ROWS, board, meter: { x: left, w: meter }, side, cards: cardBoxes(state, { width, dpr }), aim };
 }
-
-const inside = (box, x, y) => x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h;
-
-/** The input a tap at this place makes, or null if the tap is not on a control. */
-export function tapAt(state, at, x, y) {
-  if (at.aim && inside(at.aim, x, y)) {
-    const now = AIMS.findIndex(([id]) => id === shownAim(state));
-    return { aim: AIMS[(now + 1) % AIMS.length][0] };
-  }
-  const card = at.aim && at.cards.find((c) => inside(c, x, y));
-  if (!card) return null;
-  return state.peers[card.player].phase === PHASE.playing ? { aim: card.player } : {};
-}
-
-/** Aiming at a player who is out works as random until they are back. */
-const shownAim = (state) => (state.aim < AIM.random && !alive(state, state.aim) ? AIM.random : state.aim);
-
-/** Input for keys 1 to 4. */
-export const aimKey = (n) => AIMS[n - 1]?.[0];
 
 /**
  * @param {object} state
@@ -177,36 +152,7 @@ function drawBoard(state, view) {
   drawPiece(view, piece.kind, piece.turn, board.x + piece.x * cell, boxTop(piece.y), cell, colorOf(view, piece.kind));
 }
 
-/** Junk on its way, from the bottom up. It fills in and widens as its time comes. */
-function drawMeter(state, view) {
-  const { ctx, layout: at, colors, still } = view;
-  const unit = at.board.h / VISIBLE_ROWS;
-  let row = 0;
-  for (const [i, attack] of state.junk.entries()) {
-    const stage = i ? -1 : attack.stage;
-    const blink = stage === 2 && !still && Math.floor(state.tick / 8) % 2 === 1;
-    const w = stage < 0 ? 4 : stage < 2 ? 7 : 10;
-    const x = at.meter.x + (10 - w) / 2;
-    for (let n = 0; n < attack.rows; n++, row++) {
-      const y = at.board.y + at.board.h - (row + 1) * unit;
-      const color = stage < 0 ? colors.muted : stage < 2 ? colors.accents[1] : colors.accents[2];
-      ctx.fillStyle = ctx.strokeStyle = blink ? colors.ink : color;
-      ctx.lineWidth = 1.5;
-      if (stage <= 0) ctx.strokeRect(x + 0.75, y + 2, w - 1.5, unit - 4);
-      else ctx.fillRect(x, y + 1, w, unit - 2);
-    }
-  }
-}
-
 // ---- Beside and above the board -----------------------------------------------
-
-function text(ctx, value, x, y, size, color, { weight = 600, align = "left", width } = {}) {
-  ctx.font = `${weight} ${size}px system-ui, sans-serif`;
-  ctx.textAlign = align;
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = color;
-  ctx.fillText(value, x, y, width);
-}
 
 /** A piece centred in a box, without the empty part of its own box. */
 function drawSmall(view, kind, box, size, color) {
@@ -254,62 +200,7 @@ function drawSide(state, view) {
     text(ctx, String(value), side.x, top + statHeight * 0.7, Math.min(18, statHeight * 0.5), colors.ink, { weight: 700, width: side.w });
   });
 
-  if (at.aim) {
-    const { x, y: top, w, h } = at.aim;
-    ctx.strokeStyle = colors.ink;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x + 1, top + 1, w - 2, h - 2);
-    text(ctx, "Aim", x + w / 2, top + 14, 11, colors.muted, { align: "center" });
-    const name = AIMS.find(([id]) => id === shownAim(state))?.[1] ?? `Player ${state.aim + 1}`;
-    text(ctx, name, x + w / 2, top + 32, 13, colors.ink, { align: "center", width: w - 6 });
-  }
-}
-
-function drawCard(state, view, { player, x, y, w, h }) {
-  const { ctx, colors } = view;
-  const peer = state.peers[player];
-  const playing = peer.phase === PHASE.playing;
-  const aimed = playing && state.opponents.length > 1 && state.aims.includes(player);
-  const wide = aimed ? 3 : 1.5;
-  ctx.lineWidth = wide;
-  ctx.strokeStyle = aimed ? colors.ink : colors.line;
-  ctx.strokeRect(x + wide / 2, y + wide / 2, w - wide, h - wide);
-  text(ctx, `P${player + 1}`, x + 7, y + 14, 14, playing ? colors.ink : colors.muted, { weight: 700 });
-  if (!playing) {
-    text(ctx, peer.phase === PHASE.left ? "Left" : "Out", x + 7, y + 33, 12, colors.muted);
-    if (peer.phase === PHASE.lost && peer.lostTo === state.self) {
-      ctx.fillStyle = colors.accents[3]; // the badge this earned
-      ctx.fillRect(x + w - 16, y + 28, 9, 9);
-    }
-    return;
-  }
-
-  // The stack, with junk still to come drawn hollow on top of it.
-  const bar = { x: x + w - 17, w: 10, y: y + 6, h: h - 12 };
-  const stack = bar.h * danger(peer.height);
-  const coming = Math.min(bar.h - stack, (bar.h * Math.min(MAX_PENDING, peer.pending)) / VISIBLE_ROWS);
-  ctx.fillStyle = colors.line;
-  ctx.fillRect(bar.x, bar.y + bar.h, bar.w, 1.5);
-  ctx.fillStyle = peer.height > 14 ? colors.accents[2] : colors.ink;
-  ctx.fillRect(bar.x, bar.y + bar.h - stack, bar.w, stack);
-  if (coming > 2) {
-    ctx.strokeStyle = colors.accents[1];
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(bar.x + 0.75, bar.y + bar.h - stack - coming + 0.75, bar.w - 1.5, coming - 1.5);
-  }
-
-  // One small square for each badge, and an arrow while this player aims at you.
-  const badges = badgesOf(state, player);
-  ctx.fillStyle = colors.accents[3];
-  for (let i = 0; i < badges; i++) ctx.fillRect(x + 7 + i * 7, y + 24, 5, 5);
-  if (state.opponents.length > 1 && attackersOf(state).includes(player)) {
-    ctx.fillStyle = colors.accents[2];
-    ctx.beginPath();
-    ctx.moveTo(x + 7, y + 34);
-    ctx.lineTo(x + 19, y + 34);
-    ctx.lineTo(x + 13, y + 42);
-    ctx.fill();
-  }
+  if (at.aim) drawAim(state, view);
 }
 
 /** What the last clear did, in words. */

@@ -324,6 +324,9 @@ export default {
   layout(state, size) {},                      // → where things go, with the size of one cell
   render(state, view) {},                      // draws; must not change state
   tapAt(state, layout, x, y) {},               // → input made by tapping a control, or null
+  makeControls() {},                           // → turns touches and keys into one input per tick
+  summary(state) {}, level(state) {},          // → what the result shows, beside the score
+  hint: { touch, keys },                       // optional: one line each, shown during the countdown
   makeBot({ seed, self, skill }) {},           // → { play(state) → input }, for practice matches
 }
 ```
@@ -331,7 +334,11 @@ export default {
 - `step` is deterministic: the same seed, inputs, and `readNet` and `applyNet` calls at the same ticks give the same state.
   State is plain data, so it can be copied and compared.
 - Each tick leaves in `state.events` what happened, for sound.
-- The game host owns the fixed-step loop, touch input, sound, and all calls to the session.
+- The game host owns the fixed-step loop, pointer and key events, sound, and all calls to the session.
+- Controls have no DOM. The host calls `resize(layout, width)`; `down`, `move`, `up` and `cancel` with a pointer ID, place and time; `keyDown`, `keyUp`
+  and `uses(code)`; `begin(time)` when play starts, `release()` when it stops; and each tick `take(time)` → input, then `follow(state, time)`.
+  `up` returns the place of a tap that the controls do not use; the host gives it to `tapAt`, then to `add(input)` or `tapped(x)`.
+- The host and menu also read `tick`, `events`, `score` and the fields made by `newVersus` (section 8.1) from the state.
 - When a player falls silent (`L03`), the session calls `applyNet` with phase left and the game's bits for "left without losing".
 - When `phase` is lost, the 24 bits are defined for every game: 8 game-specific bits, then the loss
   time (16 bits, in 0.1 s on the match clock).
@@ -340,10 +347,58 @@ export default {
 - **Practice:** a match against computer players on one phone. Players exchange only the 24-bit state, in turn, with
   the delay of real slots and some lost frames, so the rules meet the same conditions as over sound.
 
-### 8.1 Game 1: falling blocks
+### 8.1 What games share
+
+A new game is one folder in `src/games/` and one line in the menu's list. It must not copy or change the parts below. When a second
+game needs something that only one has, it moves to the shared part first.
+
+| Part | Where | A game gets | A game supplies |
+|---|---|---|---|
+| Host | `src/ui/play.js` | Fixed-step loop, pausing, Back, countdown, sound, result | The interface above |
+| Menu | `src/ui/menu.js` | Buttons, settings for all games, best score, result text | `summary`, `level`, `score` in its state; a panel in `index.html` |
+| Versus rules | `src/games/shared/versus.js` | Junk in waiting, cancelling, aiming, badges, speed-up, loss, 24-bit state | What a clear is worth, and how junk enters its board |
+| Versus display | `src/games/shared/view.js` | Opponents along the top, junk meter, aim button and their taps | `layout` with the boxes and the number of rows |
+| Practice | `src/session/practice.js` | Matches against bots over simulated slots | `makeBot` |
+| Random streams | `src/shared/random.js` | Independent streams from one seed | Nothing: games take stream 1 for what everyone shares, `16 + self` for junk, `64 + self` for bots |
+| Style and tones | `src/ui/theme.css`, `src/ui/sounds.js` | Colours and a set of named sounds | Events with those names in `state.events` |
+
+Controls and drawing of the board belong to each game: a falling piece and a grid of blocks need different gestures.
+Every game starts its state with `newVersus`, also one without junk, which then sends no attacks. Only the loss and left states are then fixed.
+
+**Junk in waiting.** An attack first cancels the player's own pending junk, oldest first. The rest goes to the players aimed at, shared evenly.
+At most 12 rows can wait; more are lost. Attacks wait in line, and only the first one's time runs. It passes two warning stages of
+150 ticks each, 90 once the speed-up begins, and 30 from level 7. After both, the game lets it in.
+
+**Speed-up.** Level 1 lasts until 90 s have passed or half the players or fewer are left. Level 2 follows 10 s later, then one more every
+20 s. This ends matches.
+
+**Bonuses.** 2, 3, 4 or 5 players aiming at you add 1, 3, 5 or 7 to an attack. Each badge then adds 25%, for at most four, rounded down.
+An attack is at most 20 units. A unit of junk is a row or, if the game says so, half a row.
+
+**Aim.** With three or more players, each chooses: a random opponent (new after every attack), everyone aiming at them, whoever has
+most badges, whoever is closest to losing (stack plus pending junk), or one named player. When a choice finds nobody, or that player is
+out, attacks go to a random one meanwhile. Random choices use stream `32 + self`.
+
+**Badges.** The player whose junk entered a board last gets the credit when it ends: one badge, plus those its owner held at that moment. Later
+news never changes a loss. Each phone works out all badges from the loss states it hears.
+
+| Phase | 24-bit state, most significant first |
+|---|---|
+| Playing | player `to` (3), units of junk sent to `to` so far, mod 128 (7), aim mask (5), stack height (5), pending rows of junk (4) |
+| Lost | credited player, 7 for none (3), badges held at the loss (5), loss time (16) |
+| Left | as for lost, with credit 7 and no badges if the player had not lost |
+
+- The aim mask covers the other five player IDs in ascending order, least significant bit first.
+- Each frame carries the total for one opponent. A total that changed goes first, in up to three frames; otherwise living opponents
+  take turns. Every fourth frame goes to the one who has waited longest. A lost frame therefore delays an attack but never loses it.
+- The receiver queues `(new − previous) mod 128`. It believes an increase above 40 only when the next frame for it agrees. If that increase is 64
+  or more, an earlier frame was wrong: it takes the new total and queues nothing.
+- An attack not yet received when its sender loses is dropped.
+
+### 8.2 Game 1: falling blocks
 
 Name: **Quads**. It uses familiar falling-block gameplay: the seven one-sided four-cell pieces, a 10×20 board, up to six
-next pieces as space allows, and a hold slot. Piece shapes, turning offsets and board size are data, not code. Presentation follows section 8.3.
+next pieces as space allows, and a hold slot. Piece shapes, turning offsets and board size are data, not code. Presentation follows section 8.5.
 
 **Pieces**
 
@@ -356,10 +411,9 @@ next pieces as space allows, and a hold slot. Piece shapes, turning offsets and 
 **Speed.** Level *n* falls one row every 60, 50, 40, 30, 20, 10, 8, 6, 4, 2, 1 ticks. Pulled down, a piece falls a row in at most 3 ticks.
 
 - Alone, the level rises every 10 rows.
-- Against others, level 1 lasts until 90 s have passed or half the players or fewer are left. Level 2 follows 10 s later, then one
-  more every 20 s. This ends matches.
+- Against others, it follows section 8.1.
 
-**Attack.** A clear is worth the sum of these junk rows, increased by 25% for each badge (at most four), rounded down, and at most 20:
+**Attack.** A clear is worth the sum of these junk rows, plus the bonuses of section 8.1:
 
 | Part | Rows |
 |---|---|
@@ -369,55 +423,71 @@ next pieces as space allows, and a hold slot. Piece shapes, turning offsets and 
 | Back to back: four rows or any spin, when the last clear was also one | +1 |
 | Combo: the 2nd, 3rd, … piece in a row to clear | +1, 1, 2, 2, 3, 3, 4, 4, 4, then 5 |
 | Clean board | +4 |
-| 2, 3, 4 or 5 players aiming at you | +1, 3, 5, 7 |
 
 A spin is a T whose last move was a turn, with at least three of the four corners around its centre filled. It is small if one of the two
 corners it points to is open, unless the turn needed the last offset.
 
 **Junk**
 
-- An attack first cancels the player's own pending junk, oldest first. The rest goes to the players aimed at, shared evenly.
-- At most 12 rows can wait. More are lost.
-- Attacks wait in line, and only the first one's time runs. It passes two warning stages of 150 ticks each, 90 once the
-  speed-up begins, and 30 from level 7. After both, it enters when a piece locks without clearing a row.
+- Junk that has passed both warnings enters from below when a piece locks without clearing a row.
 - One attack has one open column, drawn by the receiver from stream `16 + self`. It moves for 3 attacks in 10.
 
-**Aim.** With three or more players, each chooses: a random opponent (new after every attack), everyone aiming at them, whoever has
-most badges, whoever is closest to losing (stack plus pending junk), or one named player. When a choice finds nobody, or that player is
-out, attacks go to a random one meanwhile. Random choices use stream `32 + self`.
+### 8.3 Game 2: swapping blocks
 
-**Badges.** The player whose junk entered a board last gets the credit when it ends: one badge, plus those its owner held at that moment. Later
-news never changes a loss. Each phone works out all badges from the loss states it hears.
+Name: **Trios**. A board of 6×12 blocks of five kinds keeps rising. The player swaps blocks that lie side by side. Three or more of a kind in a line,
+across or up, disappear.
 
-| Phase | 24-bit state, most significant first |
-|---|---|
-| Playing | player `to` (3), rows sent to `to` so far, mod 128 (7), aim mask (5), stack height (5), pending junk (4) |
-| Lost | credited player, 7 for none (3), badges held at the loss (5), loss time (16) |
-| Left | as for lost, with credit 7 and no badges if the player had not lost |
+**Moving**
 
-- The aim mask covers the other five player IDs in ascending order, least significant bit first.
-- Each frame carries the total for one opponent. A total that changed goes first, in up to three frames; otherwise living opponents
-  take turns. Every fourth frame goes to the one who has waited longest. A lost frame therefore delays an attack but never loses it.
-- The receiver queues `(new − previous) mod 128`. It believes an increase above 40 only when the next frame for it agrees. If that increase is 64
-  or more, an earlier frame was wrong: it takes the new total and queues nothing.
-- An attack not yet received when its sender loses is dropped.
+- Any two cells side by side can change places, also a block and an empty cell. Falling blocks can too. Clearing blocks, blocks about to fall
+  and junk cannot. A swap takes 4 ticks.
+- A held block goes on column by column to where the finger is. It crosses gaps, and falls where the finger
+  stays for 24 ticks or lets go. Up to four touches work at once. A held block pushed aside by another finger stays there.
+- A block with nothing below it hangs for 10 ticks, then falls a row every 2 ticks.
 
-### 8.2 Mobile play
+**Clearing**
+
+- Everything that lines up in one tick is one clear. It shows for 40 ticks, then its blocks vanish one after another. What lay above falls together.
+- A clear that contains a block which fell because of an earlier clear continues the **chain**. Other clears meanwhile
+  do not count as links. A block that the player swaps in the air leaves the chain. The chain ends when nothing is clearing or falling from a clear.
+
+**Rising**
+
+- Rows are the same for everyone, from stream 1. No kind repeats side by side or one above another as dealt.
+- A row takes 420 ticks at level 1 and 36 at level 11 in a match; 660 and 65 alone, where the level rises every 30 blocks.
+- The stack does not rise during a clear or chain or while junk falls. After a clear it also waits 30 ticks for each block above three and 60 for each link of the chain
+  after the first, at most 300. The player can raise it, a row in 12 ticks. A raise asked for during a
+  clear follows it and gives up the wait.
+- While the stack touches the top it does not rise, and 150 ticks run down. A clear gives back 60, and a lower stack all. At zero the player loses.
+- All pauses shrink with the level, to a fifth at level 11.
+
+**Attack**, in half rows, plus the bonuses of section 8.1 if it is not zero: one for each block above three, and *n* for the *n*th link of a chain, from the second.
+
+**Junk**
+
+- Junk falls from above as one slab for each attack, with half a row on top if the number is odd. It waits until nothing is clearing or falling from a clear.
+- Attacks from the same player join while the last one waiting has not begun its second warning.
+- A clear beside junk opens it, and any junk touching that. The lowest row of each slab becomes blocks from stream `16 + self`, which count as fallen from the clear.
+
+### 8.4 Mobile play
 
 - Phones: portrait, one-handed, with targets of at least 48 CSS pixels (opponents: 44 on screens narrower than 360) and no
   browser gestures during play.
-- Drag to move one column per cell. Tap the right half to turn clockwise, the left half to turn back. Pull down to fall faster,
-  flick down to drop, flick up to hold. Tap an opponent, or the aim button, to aim.
-- A gesture belongs to the piece it began on. When that piece locks, the rest of the gesture must not drop, hold or pull the next
+- *Quads:* drag to move one column per cell. Tap the right half to turn clockwise, the left half to turn back. Pull down to fall faster,
+  flick down to drop, flick up to hold.
+- *Trios:* swipe a block sideways to take it along, or just nudge it to swap once. A tap swaps with the side tapped. A swipe up raises
+  one row; staying there, or holding the button, raises more. On phones of 360×600 or more, blocks are at least 40 CSS pixels wide.
+- With three or more players, tap an opponent, or the aim button, to aim.
+- *Quads:* a gesture belongs to the piece it began on. When that piece locks, the rest of the gesture must not drop, hold or pull the next
   one. Only one finger drags at a time; another may tap.
 - Drops, holds and moves made during a countdown are ignored. The result ignores taps for its first 0.7 s.
-- Tablets and laptops: the same layout, scaled and centred. Keys: arrows, Z, X, Space, Shift or C, P or Escape, and 1–4 for the aim.
+- Tablets and laptops: the same layout, scaled and centred. Keys: arrows, Space, Shift or C, P or Escape, and 1–4 for the aim; in *Quads* also Z and X.
 - Going back, hiding the page or pressing pause stops a solo or practice game; it goes on after a new countdown.
   Going back again returns to the menu.
 - 60 frames per second on mid-range phones. Drawing must never delay the modem worker.
 - Colour is never the only way to tell things apart.
 
-### 8.3 Visual and sound style
+### 8.5 Visual and sound style
 
 This applies to every game and page.
 
@@ -433,10 +503,11 @@ characters or piece colours. Pages must not describe a game by naming a commerci
 - One neutral background, one ink colour, at most four accent colours for the interface and seven piece
   colours, all defined once in `src/ui/`.
   Light and dark themes are both supported.
-- Each piece is drawn as **one solid outline**, not as four separate squares. Cells remember their piece,
+- *Quads:* each piece is drawn as **one solid outline**, not as four separate squares. Cells remember their piece,
   so a piece cut by a cleared row is redrawn as the shape that remains.
 - Each of the seven pieces has its own flat colour and no symbol on it. Shape is the cue that does not need colour.
-- Junk rows are ink outlines with no fill.
+- *Trios:* each kind of block is a solid shape of its own as well as a colour: circle, square, triangle, diamond, cross. Nothing is drawn on top of it.
+- Junk is an ink outline with no fill.
 - Motion is short and functional, and respects the reduced-motion setting.
 
 **Sound**

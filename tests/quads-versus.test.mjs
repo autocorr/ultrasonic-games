@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import quads from "../site/src/games/quads/index.js";
 import { COLUMNS, JUNK } from "../site/src/games/quads/pieces.js";
 import { CLEAR_TICKS, kindOf, speedOf } from "../site/src/games/quads/rules.js";
-import { AIM, attackOf, attackersOf, badgesOf, launch, pendingRows, receiveJunk } from "../site/src/games/quads/versus.js";
+import { attackOf } from "../site/src/games/quads/attack.js";
+import { AIM, attackersOf, badgesOf, launch, pendingRows, receiveJunk } from "../site/src/games/shared/versus.js";
 import { makePractice } from "../site/src/session/practice.js";
 
 const { applyNet, readNet, step } = quads;

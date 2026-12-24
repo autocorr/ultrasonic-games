@@ -5,7 +5,7 @@ Small versus games for phones in the same room. The phones talk to each other by
 no server, network, Bluetooth or hotspot, so it also works in airplane mode. The site is plain static
 files with no dependencies and no build step.
 
-**State:** early. The first game, *Quads*, can be played alone or against the computer. Playing together waits for
+**State:** early. Two games, *Quads* and *Trios*, can be played alone or against the computer. Playing together waits for
 the sound link, which is being tested on real phones with the diagnostics page.
 
 - [Architecture](docs/architecture.md): the contract and formats

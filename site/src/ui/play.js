@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The game host: fixed-step loop, input, sound, pausing and the result (architecture section 8).
 
-import { Controls, isGameKey } from "./controls.js";
 import { makeSounds, soundFor } from "./sounds.js";
 import { keepAwake } from "./wakelock.js";
 
@@ -56,10 +55,11 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
   const quit = overlay.querySelector("[data-quit]");
   const digit = stage.querySelector("[data-count]");
   const count = digit.parentElement;
+  const hint = stage.querySelector("[data-hint]");
   const ctx = canvas.getContext("2d", { alpha: false });
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const scheme = matchMedia("(prefers-color-scheme: dark)");
-  const controls = new Controls();
+  const controls = game.makeControls();
   const listeners = []; // removed one by one: Safari before 15 has no `signal` option
   const listen = (target, type, handler, options) => {
     target.addEventListener(type, handler, options);
@@ -71,7 +71,6 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
   let shownCount = 0;
   let last = null;
   let debt = 0;
-  let pieces = 0;
   let frame = 0;
   let view = null;
   let overAt = 0;
@@ -90,7 +89,7 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
     const layout = game.layout(match.state, { width, height, dpr });
-    controls.resize({ cell: layout.cell, width });
+    controls.resize(layout, width);
     view = { ctx, layout, width, height, colors: readColors(), still: motion.matches };
     draw();
   }
@@ -161,10 +160,7 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
       const names = new Set(state.events.map(soundFor).filter(Boolean));
       if (names.has("clear") || names.has("big") || names.has("drop")) names.delete("lock");
       if (!names.has("lost")) for (const name of names) hear(name);
-      if (state.pieces !== pieces) {
-        pieces = state.pieces;
-        controls.newPiece(now);
-      }
+      controls.follow(state, now);
       const { phase, opponentsLeft } = game.status(state);
       if (phase !== 0) return finish(match.result?.().place === 1 ? "won" : "lost");
       if (state.opponents.length && !opponentsLeft) return finish("won");
@@ -213,7 +209,6 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
       if (sound()) openSounds();
       if (mode === "over") {
         match = again();
-        pieces = 0;
         resize();
       }
       holdBack();
@@ -242,7 +237,7 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
       if (!tap) return;
       const input = game.tapAt(match.state, view.layout, tap.x, tap.y);
       if (input) controls.add(input);
-      else controls.turnAt(tap.x);
+      else controls.tapped(tap.x);
     }));
     listen(canvas, "pointercancel", (e) => controls.cancel(e.pointerId));
     // Safari still zooms and selects during a fast game unless these are refused.
@@ -259,12 +254,15 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
       if (mode !== "playing" && mode !== "counting") return;
       const aim = /^Digit[1-9]$/.test(e.code) ? aimKey?.(Number(e.code.slice(5))) : undefined;
       if (aim !== undefined && match.state.opponents.length > 1) controls.add({ aim });
-      if (!isGameKey(e.code)) return;
+      if (!controls.uses(e.code)) return;
       e.preventDefault();
       if (!e.repeat) controls.keyDown(e.code);
     });
     listen(window, "keyup", (e) => controls.keyUp(e.code));
 
+    canvas.setAttribute("aria-label", `${game.name} game`);
+    hint.textContent = game.hint?.[matchMedia("(any-pointer: coarse)").matches ? "touch" : "keys"] ?? "";
+    hint.hidden = !game.hint;
     stage.hidden = false;
     document.documentElement.classList.add("in-game");
     const watcher = new ResizeObserver(resize);

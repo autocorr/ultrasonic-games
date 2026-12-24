@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Turns touches and keys into one input per tick. No DOM: events and their times are passed in.
+// Turns touches and keys into one input per tick for Quads (architecture section 8.4). No DOM: events and their times are passed in.
 
 const TAP_MS = 300;
 const START_PX = 10; // less movement than this is a tap
@@ -16,7 +16,6 @@ const KEYS = {
   ArrowUp: "clockwise", KeyX: "clockwise", KeyZ: "back", Space: "drop",
   ShiftLeft: "hold", ShiftRight: "hold", KeyC: "hold",
 };
-export const isGameKey = (code) => code in KEYS;
 
 export class Controls {
   #touches = new Map();
@@ -24,15 +23,16 @@ export class Controls {
   #once = {};
   #cell;
   #width;
+  #pieces = 0;
 
   /** Sizes in CSS pixels: dragging by one cell moves one column, and the middle divides the two ways to turn. */
-  resize({ cell, width }) {
+  resize({ cell }, width) {
     this.#cell = Math.max(16, cell);
     this.#width = width;
   }
 
-  constructor(size = { cell: 26, width: 360 }) {
-    this.resize(size);
+  constructor({ cell = 26, width = 360 } = {}) {
+    this.resize({ cell }, width);
   }
 
   /** Adds an input made elsewhere, such as a tap on a control. */
@@ -106,12 +106,16 @@ export class Controls {
     this.#touches.delete(id);
   }
 
-  /** The turn a tap makes: left half back, right half clockwise. */
-  turnAt(x) {
+  /** A tap on no control turns the piece: left half back, right half clockwise. */
+  tapped(x) {
     this.add({ rotate: x < this.#width / 2 ? -1 : 1 });
   }
 
   // ---- Keys ----
+
+  uses(code) {
+    return code in KEYS;
+  }
 
   keyDown(code) {
     const action = KEYS[code];
@@ -136,6 +140,13 @@ export class Controls {
     this.#touches.clear();
     this.#held.clear();
     this.#once = {};
+  }
+
+  /** Called after every tick. */
+  follow(state, time) {
+    if (state.pieces === this.#pieces) return;
+    this.#pieces = state.pieces;
+    this.newPiece(time);
   }
 
   /** A gesture that began on the last piece must not pull, drop or hold this one. */

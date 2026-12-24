@@ -16,10 +16,9 @@
     .game { display: flex; gap: var(--space); align-items: center; margin-bottom: var(--space); }
     .game svg { flex: none; width: 4rem; height: 4rem; }
     .game p { margin: 0; }
-    .fields { display: grid; gap: calc(var(--space) / 2); grid-template-columns: 1fr 1fr; margin-bottom: calc(var(--space) / 2); }
+    .fields { display: grid; align-items: end; gap: calc(var(--space) / 2); grid-template-columns: 1fr 1fr; margin-bottom: calc(var(--space) / 2); }
     .fields label { font-weight: 600; }
     .fields select { display: block; width: 100%; margin-top: 0.25rem; }
-    .wide { width: 100%; }
     label.check { display: flex; align-items: center; gap: calc(var(--space) / 2); min-height: 48px; font-weight: 600; }
     label.check input { width: 1.5rem; height: 1.5rem; min-height: 0; }
 
@@ -32,6 +31,8 @@
     #pause { position: absolute; left: 8px; top: 4px; width: 48px; height: 48px; padding: 0; }
     #pause svg { width: 20px; height: 20px; }
     #count { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 5rem; font-weight: 700; pointer-events: none; }
+    #count { flex-direction: column; gap: var(--space); }
+    #count > p { background: var(--bg); border: 2px solid var(--ink); border-radius: var(--radius); margin: 0 var(--space); padding: 0.25rem 0.75rem; font-size: 1.1rem; font-weight: 600; text-align: center; }
     #count > span { background: var(--bg); border: 2px solid var(--ink); border-radius: var(--radius); width: 6rem; text-align: center; line-height: 1.3; }
     #overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: var(--space); }
     #overlay .panel { background: var(--bg); border-color: var(--ink); width: min(20rem, 100%); margin: 0; text-align: center; }
@@ -59,17 +60,10 @@
           <p>Fit falling pieces, clear rows and send junk to your friends.</p>
         </div>
       </div>
-      <p><button id="solo" class="btn-primary wide" disabled>Play alone</button></p>
       <div class="fields">
-        <label>Opponents
-          <select id="bots"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select>
-        </label>
-        <label>Skill
-          <select id="skill"><option value="0">Easy</option><option value="1">Medium</option><option value="2">Hard</option></select>
-        </label>
+        <button id="quads-solo" class="btn-primary" disabled>Play alone</button>
+        <button id="quads-practice" disabled>Play the computer</button>
       </div>
-      <p><button id="practice" class="wide" disabled>Play the computer</button></p>
-      <label class="check"><input id="sound" type="checkbox" checked> Sound</label>
       <details>
         <summary>How to play</summary>
         <p><strong>Touch:</strong> drag to move, tap the right half to turn right or the left half to turn left. Pull down to
@@ -81,6 +75,50 @@
         <p><strong>Three or more players:</strong> tap a player to aim at them, or tap Aim to change how you choose. An arrow
           marks who aims at you. Each player you finish gives a badge, which makes your attacks stronger.</p>
       </details>
+    </section>
+
+    <section class="panel" aria-labelledby="trios">
+      <div class="game">
+        <!-- Three of its shapes. -->
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <circle cx="17" cy="46" r="13" fill="var(--piece-5)"/>
+          <path d="M47 32L61 58H33Z" fill="var(--piece-1)"/>
+          <path d="M32 3L45 17L32 31L19 17Z" fill="var(--piece-2)"/>
+        </svg>
+        <div>
+          <h2 id="trios">Trios</h2>
+          <p>Swap blocks to line up three, set off chains and drop junk on your friends.</p>
+        </div>
+      </div>
+      <div class="fields">
+        <button id="trios-solo" class="btn-primary" disabled>Play alone</button>
+        <button id="trios-practice" disabled>Play the computer</button>
+      </div>
+      <details>
+        <summary>How to play</summary>
+        <p><strong>Touch:</strong> swipe a block sideways and it follows your finger, past other blocks and over gaps. A tap swaps it with
+          the block on the side you tapped. Swipe up, or hold Raise, to bring up more blocks.</p>
+        <p><strong>Keys:</strong> arrows move the frame, Space swaps, Shift raises, P pauses, 1 to 4 choose an aim.</p>
+        <p><strong>Goal:</strong> three or more of a kind in a line disappear. The stack keeps rising, and you lose if it stays at the top
+          too long. The red bar shows the time left.</p>
+        <p><strong>Attacks:</strong> clearing four or more at once sends junk. So do chains, when falling blocks make the next
+          line. Your attack first blocks junk coming to you, shown beside the board. Clear a line next to junk to turn its lowest row into blocks.</p>
+        <p><strong>Three or more players:</strong> tap a player to aim at them, or tap Aim to change how you choose. An arrow
+          marks who aims at you. Each player you finish gives a badge, which makes your attacks stronger.</p>
+      </details>
+    </section>
+
+    <section class="panel" aria-labelledby="settings">
+      <h2 id="settings">Settings</h2>
+      <div class="fields">
+        <label>Computer players
+          <select id="bots"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select>
+        </label>
+        <label>Skill
+          <select id="skill"><option value="0">Easy</option><option value="1">Medium</option><option value="2">Hard</option></select>
+        </label>
+      </div>
+      <label class="check"><input id="sound" type="checkbox" checked> Sound</label>
       <span class="badge">Play with friends: coming next</span>
     </section>
 
@@ -96,11 +134,11 @@
   </main>
 
   <div id="stage" hidden>
-    <canvas role="img" aria-label="Quads game"></canvas>
+    <canvas role="img" aria-label="Game"></canvas>
     <button id="pause" data-pause aria-label="Pause">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 2H8V18H4ZM12 2H16V18H12Z" fill="currentColor"/></svg>
     </button>
-    <div id="count" hidden aria-live="polite"><span data-count></span></div>
+    <div id="count" hidden aria-live="polite"><span data-count></span><p data-hint hidden></p></div>
     <div id="overlay" data-overlay hidden>
       <div class="panel" role="dialog" tabindex="-1" aria-labelledby="overlay-title">
         <h2 id="overlay-title"></h2>
