@@ -9,8 +9,8 @@ we did. If work here shows the contract is wrong, change the architecture first 
 |---|---|---|
 | Design documents | Revised 2026-12-23 with the decisions below | |
 | M0 Scaffold | Published 2026-12-23 | Airplane-mode check on a phone |
-| M1 Audio probe | Built; tested only in Node and headless Firefox | Gate 1 on real phones |
-| M2 Physical layer | Built and audited 2026-12-23; tested only in Node and headless Firefox | Gate 2 on real phones |
+| M1 Audio probe | Built; T1 and T3 pass Gate 1 on path 0 | Gate 1 on T2, the iPhone |
+| M2 Physical layer | Built and audited 2026-12-23; first real links 2026-12-25, T1 and T3 both ways at 0.3 m, all profiles pass | Gate 2: 1 m passes both ways with T3's top edge toward T1, but not T1 to T3 with T3 turned round (K3). **Fails hand-held over a hard floor**, so the modem needs to cope with more echo. Left: that, 2 m, T2 |
 | M3 Link and session | Not started | Gate 2 |
 | M4 Falling blocks, solo | Built 2026-12-23; tested only in Node and headless Firefox | Tuning on real phones |
 | M5 Versus | Rules and bots built 2026-12-23; not connected to sound | M3, M4 |
@@ -37,9 +37,9 @@ we did. If work here shows the contract is wrong, change the architecture first 
 
 | ID | Device | Browser | Used for |
 |---|---|---|---|
-| T1 | Android phone | Firefox | Main device; every gate |
+| T1 | Samsung Galaxy A53, Android 16 | Firefox 163 | Main device; every gate |
 | T2 | Older iPhone | Safari | iPhone routing (K1) and band (K2) |
-| T3 | iPad | Safari | Tablet speakers and layout; third player |
+| T3 | iPad mini (5th generation), iPadOS 26.5 | Safari 26 | Tablet speakers and layout; third player |
 | T4 | Linux laptop | Firefox | Fourth player; independent recordings of what phones emit |
 
 Record exact models and OS versions with the first field results. Also run `ENV` and `LOOP` in Chrome on T1:
@@ -230,15 +230,51 @@ distance, place, the site version shown on the page, and each report code, plus 
 
 | Date | Phone and OS | Test and conditions | Code | Reading |
 |---|---|---|---|---|
-| 2026-12-23 | T1 Android phone, Firefox 163 (model, OS and volume to be added) | `ENV`, site `f0146317` | `1A23-53FT-1ZZ1-QG` | 48 kHz, echo cancellation and noise suppression reported off |
+| 2026-12-23 | T1 Android phone, Firefox 163, half media volume | `ENV`, site `f0146317` | `1A23-53FT-1ZZ1-QG` | 48 kHz, echo cancellation and noise suppression reported off |
 | 2026-12-23 | T1, as above | `LOOP` path 0 | `2A08-CAA8-8AA8-730V-0EZ` | **Pass at −24 dB**, the quietest level tried. 24–30 dB SNR from 17.5 to 19.5 kHz, 21 dB at 20 kHz, delay 60 ms and steady |
 | 2026-12-23 | T1, as above | `LOOP` path 3 | `2A30-ZZZZ-ZZZZ-ZZZY-0DK`, `A07` | Not heard at any level, as expected if echo cancellation removes the phone's own sound. Path 3 is not usable here |
 | 2026-12-23 | T1 playing, T4 laptop listening about 45 cm away | Live spectrum, watched by eye | none | Tones seen stepping up from below 17.5 kHz to above 19.5 kHz. Transmit level at the time not known; no SNR recorded |
 | 2026-12-23 | T1 playing path 0 at half media volume, −24 dB level (to be confirmed), T4 laptop listening, quiet room, distances by eye | Live spectrum, "Strongest" reading: −60 dBFS when silent; −30 at 0.6 m, −35 at 1 m, −38 at just over 2 m | none | Estimated SNR in 2 kHz: 17, 12 and 9 dB. Laptop noise is flat to about 23 kHz |
+| 2026-12-24 | T3 iPad, Safari 26 | `ENV` | `1A11-0TZB-1101-H4` | 48 kHz context and microphone; echo cancellation reported off; noise suppression not confirmed off (Safari may simply not report it, and the code cannot tell). Says nothing yet about K1 |
+| 2026-12-24 | T3, as above, site `38a61f0a`, half media volume | `LOOP` path 0, twice | `2A08-8BA9-9AA9-740Q-0VR`, `2A08-8A98-A998-740Q-0FS` | **Pass at −24 dB**, the quietest level tried. 24–30 dB SNR from 17.5 to 19.5 kHz, 21 dB at 20 kHz, delay 80 ms and steady |
+| 2026-12-24 | T3, as above, site `38a61f0a`, half media volume | `LOOP` path 1 | `2A18-8BA9-9AA9-740Q-0JE` | Pass, same as path 0 |
+| 2026-12-24 | T3, as above, site `38a61f0a`, half media volume | `LOOP` path 2 | `2A28-8BA8-AA98-960Q-0CZ` | Pass, 24–30 dB SNR, but 40 ms more delay |
+| 2026-12-24 | T3, as above, site `38a61f0a`, half media volume | `LOOP` path 3 | `2A30-ZZZZ-ZZZZ-ZZZY-0DK` | Not heard at any level, as on T1 |
+| 2026-12-24 | T3, as above, site `38a61f0a`, half media volume | Events over 3 `ENV` and 5 `LOOP` runs | `A10x5` | Audio was skipped five times; the code does not show when or how much. Watch for it in `LINK` |
+| 2026-12-25 | T1 sending, T3 listening, path 0, both at half media volume, 0.3 m apart, microphone ends facing, people talking in the room, site `38a61f0a` | `LINK` R | `3B10-6005-8720-AW` | **Pass at −18 dB**: 0 of 64 lost, SNR 7 dB (worst tenth 5), raw errors 5%, echo 5 ms, processor load 7% |
+| 2026-12-25 | T1 sending, T3 listening, path 0, both at half media volume, 0.3 m apart, microphone ends facing, people talking in the room, site `38a61f0a` | `LINK` N | `3B00-4038-BA20-W0` | Pass at −12 dB, just: 3 of 64 lost (the limit), SNR 13 dB (worst tenth 11), raw errors 8%, echo 3 ms, load 6% |
+| 2026-12-25 | T1 sending, T3 listening, path 0, both at half media volume, 0.3 m apart, microphone ends facing, people talking in the room, site `38a61f0a` | `LINK` W | `3B20-402B-BA20-ZV` | Pass at −12 dB: 2 of 64 lost, SNR 12 dB (worst tenth 11), raw errors 11%, echo 4 ms, load 5%. It failed at −18 dB, near its 6 dB target, so that target may be too low |
+| 2026-12-25 | T1 sending, T3 listening, path 0, both at half media volume, 0.3 m apart, microphone ends facing, people talking in the room, site `38a61f0a` | Events | `A10x2` | Audio skipped twice; not known whether that cost any frames |
+| 2026-12-25 | T3 sending, T1 listening, path 0, otherwise as above ("same configuration") | `LINK` N | `3B00-8010-ED03-TA` | **Pass at −24 dB**, the quietest level tried: 1 of 64 lost, SNR 18 dB (worst tenth 16), no raw errors, echo under 1 ms |
+| 2026-12-25 | T3 sending, T1 listening, path 0, otherwise as above ("same configuration") | `LINK` R | `3B10-8000-FE01-C4` | **Pass at −24 dB**: 0 of 64 lost, SNR 20 dB (worst tenth 18), no raw errors. About 19 dB stronger than T1 to T3 at the same level, so T1 to T3 is the direction that limits distance |
+| 2026-12-25 | T3 sending, T1 listening, path 0, otherwise as above ("same configuration") | `LINK` W | `3B20-8000-DC01-CP` | **Pass at −24 dB**: 0 of 64 lost, SNR 16 dB (worst tenth 14), no raw errors. No events in this run |
+| 2026-12-25 | T1 sending, T3 listening, path 0, 1 m apart on a hard table, charging-port ends facing, half media volume assumed, site `38a61f0a` | `LINK` R | `3B10-00GE-DC40-5H` | **Fail at every level.** At 0 dB: 16 of 64 lost, SNR 16 dB, raw errors 14%, echo 8 ms |
+| 2026-12-25 | T1 sending, T3 listening, path 0, 1 m apart on a hard table, charging-port ends facing, half media volume assumed, site `38a61f0a` | `LINK` N | `3B00-01MM-CB40-PE` | **Fail at every level.** At 0 dB: 52 of 64 lost, SNR 14 dB, raw errors 20%, echo 8 ms |
+| 2026-12-25 | T1 sending, T3 listening, path 0, 1 m apart on a hard table, charging-port ends facing, half media volume assumed, site `38a61f0a` | `LINK` W | `3B20-00SF-BB40-A5` | **Fail at every level.** At 0 dB: 25 of 64 lost, SNR 13 dB, raw errors 15%, echo 8 ms |
+| 2026-12-25 | T1 sending, T3 listening, path 0, 1 m apart on a hard table, charging-port ends facing, half media volume assumed, site `38a61f0a` | Events | `A10x2`, `P02x3` | Echo, not weak signal (K3). The simulated room with the direct sound 3 dB below the echo and 0.25 s decay gives similar numbers: N, R, W lose 68, 26, 23%, raw errors 18, 13, 12%, echo 9.5 ms. With the direct sound equal to the echo they lose 2, 0, 0% |
+| 2026-12-25 | T1 sending, T3 listening, as in the failed 1 m run but with T3 turned round: its top edge faces T1's charging port | `LINK` R | `3B10-8000-DD00-08` | **Pass at −24 dB**, the quietest level tried: 0 of 64 lost, SNR 16 dB, no raw errors, echo under 1 ms. The same SNR as before with 24 dB less level, so T3's direction caused the failure |
+| 2026-12-25 | T1 sending, T3 listening, as in the failed 1 m run but with T3 turned round: its top edge faces T1's charging port | `LINK` N | `3B00-8000-CB01-VM` | **Pass at −24 dB**: 0 of 64 lost, SNR 14 dB, no raw errors |
+| 2026-12-25 | T1 sending, T3 listening, as in the failed 1 m run but with T3 turned round: its top edge faces T1's charging port | `LINK` W | `3B20-8000-BB00-8V` | **Pass at −24 dB**: 0 of 64 lost, SNR 13 dB, no raw errors |
+| 2026-12-25 | T1 sending, T3 listening, as in the failed 1 m run but with T3 turned round: its top edge faces T1's charging port | Events | `A10` | Audio skipped once, no frames lost |
+| 2026-12-25 | T3 sending, T1 listening, same table, 1 m and positions (T3's top edge toward T1, so its speakers point away) | `LINK` R | `3B10-8002-9810-0H` | **Pass at −24 dB**: 0 of 64 lost, SNR 8 dB (worst tenth 6), raw errors 2%, echo 2 ms |
+| 2026-12-25 | T3 sending, T1 listening, same table, 1 m and positions (T3's top edge toward T1, so its speakers point away) | `LINK` W | `3B20-8015-8711-5R` | **Pass at −24 dB**: 1 of 64 lost, SNR 6 dB (worst tenth 4), raw errors 5%, echo 2 ms |
+| 2026-12-25 | T3 sending, T1 listening, same table, 1 m and positions (T3's top edge toward T1, so its speakers point away) | `LINK` N | `3B00-6002-CB02-YY` | **Pass at −18 dB**: 0 of 64 lost, SNR 14 dB (worst tenth 12), raw errors 2%, echo under 1 ms |
+| 2026-12-25 | T3 sending, T1 listening, same table, 1 m and positions (T3's top edge toward T1, so its speakers point away) | `ENV` on T1 | `1A23-53FT-1ZZ2-MP` | As before, but output latency 20 ms instead of 10. No events |
+| 2026-12-25 | T1 sending, T3 listening, 1 m, both hand-held upright by one person, screens facing each other, over tile and near a wooden table, partly over carpet | `LINK` R | `3B10-01FP-FE30-7X` | **Fail at every level.** At 0 dB: 47 of 64 lost, SNR 20 dB, raw errors 22%, echo 6 ms |
+| 2026-12-25 | T1 sending, T3 listening, 1 m, both hand-held upright by one person, screens facing each other, over tile and near a wooden table, partly over carpet | `LINK` N | `3B00-01ZV-FE22-QX` | **Fail at every level.** At 0 dB: 63 of 64 lost, SNR 20 dB, raw errors 27%, echo 4 ms |
+| 2026-12-25 | T1 sending, T3 listening, 1 m, both hand-held upright by one person, screens facing each other, over tile and near a wooden table, partly over carpet | `LINK` W | `3B20-00ED-FD30-JN` | **Fail at every level.** At 0 dB: 14 of 64 lost, SNR 20 dB, raw errors 13%, echo 6 ms. During one W level nearly every frame arrived over carpet and none over tile, so W cannot be compared with N and R here |
+| 2026-12-25 | T1 sending, T3 listening, 1 m, both hand-held upright by one person, screens facing each other, over tile and near a wooden table, partly over carpet | Events | `A10x2`, `P02x3` | Echo again (K3): T1's speaker points at the floor. N and R match the simulator with the direct sound about 5 dB below the echo |
 
 ## Worklog
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
+
+### 2026-12-25: first field tests between devices
+- T3 passes Gate 1. T1 and T3 link both ways at 0.3 m, and at 1 m flat on a table with T3's top edge toward T1.
+- Direction decides everything: the same 1 m run failed at 0 dB and passed at −24 dB after T3 was turned round.
+- Hand-held over a hard floor, every profile fails at 0 dB with 20 dB SNR. The cause is echo, so more volume does not help.
+  Over carpet frames got through. The simulator agrees when the direct sound is 3 to 5 dB below the echo.
+- Next: make the modem cope with that echo, before building M3 on it.
 
 ### 2026-12-23: *Trios*, and what games share
 - The user asked for a second game and whether the parts games share were planned. They were only in part: M7 claimed a game needs just a folder,
