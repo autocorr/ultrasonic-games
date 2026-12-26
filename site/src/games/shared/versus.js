@@ -209,6 +209,9 @@ export function readNet(state) {
   return (to << 21) | (line.total << 14) | (mask << 9) | (Math.min(31, state.height) << 4) | pendingRows(state);
 }
 
+/** The 24 bits for a player who left without losing, at this time on the match clock in 0.1 s. */
+export const leftBits = (tenths) => ((NOBODY << 21) | Math.min(65535, tenths)) >>> 0;
+
 /** Takes in one frame's state from another player. Repeats and gaps are harmless. */
 export function applyNet(state, sender, phase, bits) {
   const peer = state.peers[sender];

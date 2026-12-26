@@ -6,6 +6,7 @@ import { AudioError } from '../audio/engine.js';
 import { SEARCH_LEVELS, formatLevel } from './levels.js';
 import { LinkListener, describeLink, describeUnfinished, linkEvents, makePlan, renderBlock } from './link.js';
 import { analyzeLoop, makeLoopStimulus } from './loop-signal.js';
+import { NET_GAME_ID, NET_SECONDS, NetMeter, describeNet } from './net.js';
 import { encodeReport } from './report.js';
 
 /** Gate 1: every tone in the modem band must reach this. */
@@ -22,6 +23,23 @@ const CANCELLING_PATH = 3;
 const LINK_WAIT_S = 300;
 /** Time for the hand that started the sender to move away. */
 const LINK_LEAD_S = 2;
+/** A NET run shorter than this says nothing about the network. */
+const NET_MIN_S = 10;
+/** When NET gives up waiting for the result of its match. */
+const NET_LIMIT_S = NET_SECONDS + 20;
+/** Slots a NET host stays on after its result, so that the others reach theirs. */
+const NET_LINGER_SLOTS = 12;
+/** Why a session ended, in words. */
+const ENDINGS = {
+  left: 'The session was left.',
+  'host-left': 'The host left.',
+  'host-lost': 'The host was not heard any more.',
+  timeout: 'Joining took too long.',
+  full: 'The group is full: six devices at most.',
+  version: 'The other device runs a different version of the site. Reload both while online.',
+  'in-match': 'That group has already started. Wait for it to finish, then join.',
+  'no-sound': 'This device could not hear its own sound.',
+};
 /** Failures that no other audio path can avoid. */
 const FATAL = ['S01', 'S02', 'S03', 'A01', 'A02'];
 
@@ -254,11 +272,16 @@ async function measureLoop(session, guard, levelDb, onProgress) {
 
 /** Turns a stop, an interruption, or audio that ceases to flow into a rejection of whatever is awaited. */
 class Guard {
-  constructor(session, stallMs) {
+  /**
+   * @param {(beat: () => void) => () => void} subscribe calls `beat` while audio flows
+   * @param {number} stallMs
+   * @param {boolean} [flowing] false: audio is only expected once the first beat has come
+   */
+  constructor(subscribe, stallMs, flowing = true) {
     this.failed = new Promise((_, reject) => { this.fail = reject; });
     this.failed.catch(() => {});
-    let last = Date.now();
-    this.unsubscribe = session.onCapture(() => { last = Date.now(); });
+    let last = flowing ? Date.now() : Infinity;
+    this.unsubscribe = subscribe(() => { last = Date.now(); });
     this.timer = setInterval(() => {
       if (Date.now() - last > stallMs) this.fail(new AudioError('A05', 'the microphone stopped delivering audio'));
     }, Math.min(500, stallMs));
@@ -286,12 +309,15 @@ export class TestRunner {
   /**
    * @param {object} deps
    * @param {typeof import('../audio/engine.js').openAudio} deps.openAudio
+   * @param {typeof import('../session/client.js').openStation} [deps.openStation] for NET
+   * @param {(message: object|null, self?: number|null) => void} [deps.onSlot] every `slot` message of a NET run;
+   *   null when a run begins
    * @param {import('./events.js').EventLog} deps.log
    * @param {(session: object|null) => Promise<object>} deps.collect gives the ENV values
    * @param {() => Promise<{release: () => any}>} [deps.keepAwake]
    * @param {() => boolean} [deps.isHidden]
-   * @param {(message: string|null, action?: () => void) => void} [deps.askTap] shows a button whose tap
-   *   calls `action` directly; null removes it
+   * @param {(message: string|null, action?: () => void, label?: string) => void} [deps.askTap] shows a button
+   *   whose tap calls `action` directly; null removes it
    * @param {(result: object) => void} deps.onResult
    * @param {(state: {message: string, fraction: number}|null) => void} [deps.onProgress] null when finished
    * @param {(samples: Float32Array, sampleRate: number) => void} [deps.onAudio] every captured block
@@ -301,9 +327,10 @@ export class TestRunner {
   constructor({
     openAudio, log, collect, keepAwake = async () => ({ release() {} }), isHidden = () => false,
     askTap = null, onResult, onProgress = () => {}, onAudio = null, stallMs = 3000,
-    linkWaitS = LINK_WAIT_S,
+    linkWaitS = LINK_WAIT_S, openStation = null, onSlot = () => {},
   }) {
-    Object.assign(this, { openAudio, log, collect, keepAwake, isHidden, askTap, onResult, onProgress, onAudio, stallMs, linkWaitS });
+    Object.assign(this, { openAudio, log, collect, keepAwake, isHidden, askTap, onResult, onProgress, onAudio, stallMs, linkWaitS,
+      openStation, onSlot });
   }
 
   get busy() {
@@ -468,6 +495,175 @@ export class TestRunner {
   }
 
   /**
+   * NET, hosting: offers a session of game 15 and starts its match when told to.
+   * @param {number} path
+   * @param {number} profileId
+   */
+  netHost(path, profileId) {
+    return this.#run((job) => this.#reportFailure('NET', path, () =>
+      this.#net(job, path, { type: 'host', gameId: NET_GAME_ID, profileId })));
+  }
+
+  /**
+   * NET, joining the session another device hosts.
+   * @param {number} path
+   */
+  netJoin(path) {
+    return this.#run((job) => this.#reportFailure('NET', path, () => this.#net(job, path, { type: 'join' })));
+  }
+
+  async #net(job, path, request) {
+    const hosting = request.type === 'host';
+    const meter = new NetMeter();
+    this.onSlot(null);
+    // The station reports its own events and the audio's here; #open logs them.
+    const station = await this.#open(job, path, (options) => this.openStation({
+      ...options,
+      onEvent: (event) => {
+        options.onEvent(event);
+        meter.receive({ type: 'event', ...event }, 0); // only their number matters
+        // The modem worker died: nothing more will come.
+        if (event.code === 'S06') job.guard?.fail(Object.assign(new AudioError('S06', event.detail), { logged: true }));
+      },
+    }));
+    const guard = new Guard((beat) => station.on('slot', beat), this.stallMs, false);
+    job.guard = guard;
+    const subscriptions = [];
+    let asking = null;
+    const ask = (label, message, action) => {
+      if (label === asking) return;
+      asking = label;
+      if (label === null) this.askTap?.(null);
+      else this.askTap?.(message, () => { ask(null); action(); }, label);
+    };
+
+    try {
+      if (job.stopped) throw new Stopped();
+      if (this.isHidden()) throw new AudioError('A05', 'the page was hidden');
+      let state = null;
+      let lingering = null; // slots left before a host that has its figures leaves
+      let finish;
+      const finished = new Promise((resolve, reject) => {
+        finish = resolve;
+        const listen = (type, handle) => subscriptions.push(station.on(type, (message) => {
+          try {
+            meter.receive(message, station.now());
+            handle?.(message);
+          } catch (error) {
+            reject(error);
+          }
+        }));
+        const complete = () => {
+          if (lingering !== null) return;
+          this.#netResult(path, meter.result(station.now()), state);
+          if (!hosting || state.ended) finish();
+          else lingering = NET_LINGER_SLOTS;
+        };
+        const show = () => {
+          const elapsed = meter.seconds(station.now());
+          const count = state.players.filter((p) => !p.lost).length;
+          const group = state.code ? `Code ${state.code}, ${count} device${count === 1 ? '' : 's'}` : '';
+          const missing = state.missing?.length ? ` Not ready last time: device ${state.missing.map((id) => id + 1).join(', ')}.` : '';
+          const message = lingering !== null ? 'Finishing, so that the others can too.' : {
+            calibrating: 'Calibrating: short chirps.',
+            checking: 'Listening for other groups.',
+            found: `Another group is on the air, code ${state.code}.`,
+            searching: 'Searching for the host.',
+            joining: 'Host found, joining.',
+            lobby: `${group}.${missing} ${!hosting ? 'Waiting for the host to start.'
+              : count < 2 ? 'Waiting for devices to join.' : 'Start when every device is listed.'}`,
+            arming: `${group}. Getting everyone ready.`,
+            countdown: `${group}. Starting in ${state.countdown}.`,
+            match: `${group}. ${Math.max(0, Math.ceil(NET_SECONDS - (elapsed ?? 0)))} s left.`,
+            result: `${group}. Collecting the result.`,
+          }[state.phase] ?? 'Starting.';
+          this.onProgress({ message, fraction: elapsed === null ? 0 : Math.min(1, Math.max(0, elapsed / NET_SECONDS)) });
+          return message;
+        };
+
+        listen('state', (message) => {
+          state = message.state;
+          if (state.ended === 'crashed') return; // reported as S06 already
+          if (lingering !== null) {
+            if (state.ended) finish();
+            return;
+          }
+          const me = state.players.find((p) => p.self);
+          const inGroup = ['lobby', 'arming', 'countdown', 'match'].includes(state.phase);
+          if (!hosting && inGroup && state.gameId !== NET_GAME_ID) {
+            this.onResult({ test: 'NET', path, code: null, event: null, verdict: 'warn', headline: 'That group is in a game',
+              reading: `The group found (code ${state.code}) is playing a game, not running NET.`,
+              advice: 'Move out of its hearing, or have your own group tap Host NET first.' });
+            finish();
+            return;
+          }
+          const text = show();
+          const elapsed = meter.seconds(station.now());
+          const over = (state.phase === 'result' && state.result?.final) || state.phase === 'lobby';
+          if (elapsed !== null && (state.ended || (elapsed > 0 && over))) {
+            complete();
+          } else if (state.ended) {
+            this.onResult({ test: 'NET', path, code: null, event: state.ended === 'no-sound' ? 'A07' : null, verdict: 'bad',
+              headline: 'Did not start', reading: ENDINGS[state.ended] ?? state.ended, advice: '' });
+            finish();
+          } else if (state.phase === 'found') {
+            ask('Host anyway', `${text} Stop and tap Join NET to join it.`, () => station.send({ ...request, force: true }));
+          } else if (state.phase === 'lobby' && hosting) {
+            const count = state.players.filter((p) => !p.lost).length;
+            if (count < 2 || me?.ready) ask(null);
+            else ask(`Start with ${count} devices`, text, () => station.send({ type: 'ready', ready: true }));
+          } else {
+            if (state.phase === 'lobby' && me && !me.ready) station.send({ type: 'ready', ready: true });
+            ask(null);
+          }
+        });
+        listen('match');
+        listen('clock');
+        listen('heard');
+        listen('audio-lost', ({ detail }) => reject(new AudioError('A05', detail)));
+        listen('slot', (message) => {
+          this.onSlot(message, state?.self ?? null);
+          if (lingering !== null) {
+            if (--lingering <= 0) finish();
+          } else if (state) {
+            show();
+            if (meter.seconds(station.now()) > NET_LIMIT_S) complete();
+          }
+        });
+      });
+      station.readNet = () => meter.read(station.now());
+      station.send(request);
+      try {
+        await guard.race(finished);
+      } catch (error) {
+        if (lingering === null) throw error; // the figures are already shown
+      }
+    } finally {
+      ask(null);
+      job.guard = null;
+      guard.end();
+      for (const unsubscribe of subscriptions) unsubscribe();
+      this.onProgress({ message: 'Telling the others that this device leaves.', fraction: 1 });
+      await station.close();
+    }
+  }
+
+  #netResult(path, figures, state) {
+    if (figures.seconds < NET_MIN_S) {
+      this.onResult({ test: 'NET', path, code: null, event: null, verdict: 'bad', headline: 'Did not finish',
+        reading: `The run ended at once. ${ENDINGS[state.ended] ?? ''}`.trim(), advice: 'Run it again.' });
+      return;
+    }
+    const { profile, slot, players, lossPct, txErrorMs, latencyMedianMs, latencyP95Ms, recalibrations, underruns } = figures;
+    const code = encodeReport('NET', {
+      profile, slot, players, lossPct, txErrorMs, latencyMedianMs, latencyP95Ms, recalibrations, underruns,
+    });
+    const words = describeNet(figures);
+    if (state.ended) words.reading = `${words.reading} ${ENDINGS[state.ended] ?? ''}`.trim();
+    this.onResult({ test: 'NET', path, code, event: null, ...words });
+  }
+
+  /**
    * Keeps the microphone open, feeding onAudio, until stopped.
    * @param {number} path
    */
@@ -526,7 +722,7 @@ export class TestRunner {
   }
 
   /** Opens a path, asking for another tap if the browser wants one. */
-  async #open(job, path) {
+  async #open(job, path, opener = (options) => this.openAudio(options)) {
     const onEvent = ({ code, detail }) => {
       this.log.add(code, detail);
       // Audio was cut: whatever is being measured is no longer true.
@@ -534,7 +730,7 @@ export class TestRunner {
     };
     const open = () => {
       this.onProgress({ message: 'Opening audio. Allow the microphone if asked.', fraction: 0 });
-      return this.openAudio({ path, onEvent });
+      return opener({ path, onEvent });
     };
     try {
       return await open();
@@ -560,7 +756,7 @@ export class TestRunner {
 
   async #withSession(job, path, body, opened = null) {
     const session = await (opened ?? this.#open(job, path));
-    const guard = new Guard(session, this.stallMs);
+    const guard = new Guard((beat) => session.onCapture(beat), this.stallMs);
     const unsubscribe = this.onAudio && session.onCapture(({ samples }) => this.onAudio(samples, session.sampleRate));
     job.guard = guard;
     try {

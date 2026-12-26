@@ -25,6 +25,8 @@
     label select { display: block; width: 100%; margin-top: 0.25rem; }
     .fields { display: grid; gap: calc(var(--space) / 2); grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); margin-bottom: var(--space); }
     canvas { display: block; width: 100%; height: 200px; margin-bottom: calc(var(--space) / 2); }
+    #slots { height: 16px; }
+    #tap { margin-bottom: calc(var(--space) / 2); }
     #codes { font-size: 0.875rem; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
     #dock {
       position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); border-top: 2px solid var(--ink);
@@ -53,7 +55,7 @@
     <section class="panel" aria-labelledby="run-title">
       <h2 id="run-title">Test this device</h2>
       <ul>
-        <li><strong>Test one device at a time</strong>, with the others silent. They would hear each other. Only LINK, below, uses two.</li>
+        <li><strong>Test one device at a time</strong>, with the others silent. They would hear each other. Only LINK and NET, below, use more.</li>
         <li>Set the <strong>media volume to about half</strong>, with nothing plugged in.</li>
         <li>Each test starts quietly and gets louder only if needed. Each time, expect three short chirps, very high tones, then three more chirps.</li>
         <li>The high tones may bother children and pets.</li>
@@ -114,7 +116,39 @@
         <label class="check"><input id="link-band" type="checkbox"> Test band T: clearly audible, for finding faults</label>
         <p class="muted">Both devices use the audio path chosen under Single tests.</p>
       </details>
-      <p class="muted">NET, for all devices together, is not available yet.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="net-title">
+      <h2 id="net-title">NET: test 2 to 6 devices together</h2>
+      <ol>
+        <li>Put the devices where players would be, each with the <strong>media volume at about half</strong>.</li>
+        <li>On one device, tap <strong>Host NET</strong>. It shows a four-character code.</li>
+        <li>On each of the others, tap <strong>Join NET</strong>, and check that it shows the same code.</li>
+        <li>When the host counts every device, tap <strong>Start</strong> on it.</li>
+        <li>Leave the pages open for a minute, and the screens on: if one turns off by itself, set Auto-Lock to Never first. Each device then shows its own result and code: note them all.</li>
+      </ol>
+      <p class="row">
+        <button id="net-host" class="btn-primary">Host NET</button>
+        <button id="net-join" class="btn-primary">Join NET</button>
+      </p>
+      <details>
+        <summary>Host settings</summary>
+        <div class="fields">
+          <label>Profile <select id="net-profile">
+            <option value="3">E: made for echo</option>
+            <option value="0">N: narrow</option>
+            <option value="1">R: robust</option>
+            <option value="2">W: wide</option>
+          </select></label>
+        </div>
+        <p class="muted">NET uses the audio path chosen under Single tests.</p>
+      </details>
+    </section>
+
+    <section id="slots-panel" class="panel" aria-labelledby="slots-title" hidden>
+      <h2 id="slots-title">Slots of the last NET run</h2>
+      <canvas id="slots" role="img" aria-label="The latest time slots, a row for each device: sent, heard, missed, preamble only, or too late"></canvas>
+      <p class="muted">▲&nbsp;sent &nbsp; ■&nbsp;heard &nbsp; ✕&nbsp;missed &nbsp; ○&nbsp;preamble&nbsp;only &nbsp; !&nbsp;too&nbsp;late&nbsp;to&nbsp;send. A row for each device, newest on the right.</p>
     </section>
 
     <section class="panel" aria-labelledby="spectrum-title">

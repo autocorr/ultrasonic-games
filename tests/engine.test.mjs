@@ -323,3 +323,19 @@ test('closing restores the audio session only after the context has closed', asy
   await session.close();
   assert.deepEqual(log.slice(-3), ['close', 'closed', 'type auto']);
 });
+
+test('a second port reaches the worklet, and the microphone ending is told', async () => {
+  const world = fakeBrowser();
+  const session = await open(world);
+  assert.equal(session.context, world.contexts[0]);
+  const heard = [];
+  const port = { postMessage: (m) => heard.push(m.type) };
+  session.connect(port);
+  await world.render(16);
+  assert.ok(heard.includes('capture'));
+  let ended = 0;
+  session.onMicrophoneEnd(() => { ended++; });
+  world.track.onended();
+  assert.equal(ended, 1);
+  await session.close();
+});

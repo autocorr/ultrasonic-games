@@ -49,6 +49,7 @@ export function modulate(frame, profile, levelDb = 0) {
 const EARLY_AMPLITUDE = 0.5;
 const EARLY_RHO = 0.3;
 const LOOK_BACK = 480; // 10 ms
+const PEAK_RHO = 0.75; // the strongest arrival looks at least this much like a chirp, compared with the best
 const MAIN_LOBE = 40; // samples; the chirp's correlation peak is about 24 wide
 
 /** Finds preambles of one band. Profiles N and R share a preamble. */
@@ -79,8 +80,10 @@ export class ChirpFinder {
    */
   find(signal) {
     const { rho, amplitude } = this.filter(signal);
+    // Not simply the strongest: the last tones of a louder phone's frame, just before, can be stronger than a preamble.
+    const least = PEAK_RHO * rho.reduce((a, b) => Math.max(a, b), 0);
     let peak = 0;
-    for (let i = 1; i < amplitude.length; i++) if (amplitude[i] > amplitude[peak]) peak = i;
+    for (let i = 1; i < amplitude.length; i++) if (rho[i] >= least && (rho[peak] < least || amplitude[i] > amplitude[peak])) peak = i;
     return { at: firstArrival(rho, amplitude, peak), strongest: peak, rho: rho[peak] };
   }
 

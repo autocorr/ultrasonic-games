@@ -10,18 +10,18 @@ import { matchSeed } from "../shared/random.js";
 import { play } from "./play.js";
 
 /** Every game on the menu. Its buttons are found by its name: `quads-solo`, `quads-practice`. */
-const GAMES = [quads, trios];
-const SETTINGS = "settings";
+export const GAMES = [quads, trios];
+export const SETTINGS = "settings";
 const storeOf = (name) => `ultrasonic-games:${name.toLowerCase()}`;
 
-function load(name) {
+export function load(name) {
   try {
     return JSON.parse(localStorage.getItem(storeOf(name))) ?? {};
   } catch {
     return {}; // storage may be blocked
   }
 }
-function save(name, values) {
+export function save(name, values) {
   try {
     localStorage.setItem(storeOf(name), JSON.stringify({ ...load(name), ...values }));
   } catch { /* settings are then not kept */ }
@@ -46,15 +46,22 @@ function describeSolo(game, { state }) {
   };
 }
 
+export const rankOf = (place) => ["", "1st", "2nd", "3rd", "4th", "5th", "6th"][place];
+
+/** What a versus match's result says about the person's own play. */
+export function statsOf(game, state) {
+  const badges = badgesOf(state, state.self);
+  return [game.summary(state), `Sent ${plural(state.sent / state.perRow, "junk row")}`,
+    `${time(state.tick)}${badges ? `, ${plural(badges, "badge")}` : ""}`];
+}
+
 function describePractice(game, match) {
   const { state } = match;
   const { place, draw } = match.result();
-  const rank = ["", "1st", "2nd", "3rd", "4th", "5th", "6th"][place];
-  const badges = badgesOf(state, state.self);
+  const rank = rankOf(place);
   return {
     title: draw ? (place === 1 ? "A draw" : `You tied for ${rank}`) : place === 1 ? "You won" : `You came ${rank} of ${state.players}`,
-    lines: [game.summary(state), `Sent ${plural(state.sent / state.perRow, "junk row")}`,
-      `${time(state.tick)}${badges ? `, ${plural(badges, "badge")}` : ""}`],
+    lines: statsOf(game, state),
   };
 }
 

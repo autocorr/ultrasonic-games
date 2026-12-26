@@ -10,6 +10,7 @@ export const EVENT_CODES = Object.freeze({
   S03: code("No audio worklet", "Update the browser to a current version."),
   S04: code("Offline cache incomplete", "Stay online and reload until the page says it is ready offline."),
   S05: code("Protocol version mismatch", "Have every phone reload the site while online, then reopen it."),
+  S06: code("Modem worker did not start", "Update the browser, then reload the page."),
   A01: code("Microphone permission denied", "Allow the microphone for this site in the browser settings, then reload."),
   A02: code("No microphone found", "Unplug or unpair any headset, check the device has a microphone, and reload."),
   A03: code("Sample rate is not 48 kHz", "Disconnect external audio, update the browser, and reload."),

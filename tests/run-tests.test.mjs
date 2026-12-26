@@ -414,3 +414,187 @@ test('ENV reading names what is still on', () => {
   assert.equal(on.verdict, 'warn');
   assert.match(on.reading, /Firefox 150 on Android, 48 kHz, echo cancellation still on, noise suppression not reported/);
 });
+
+// ---- NET, with a made-up station --------------------------------------------
+
+/**
+ * A station that plays a two-device session: it answers `host` or `join` with a lobby, runs a match once
+ * everyone is ready, hears the other device, and ends the match 60 s later. Time passes slot by slot.
+ */
+function fakeStation({ hosting, onEvent, gameId = 15, peerFrom = 1, vanish = false }) {
+  const listeners = new Map();
+  const slotLength = 17920;
+  const self = hosting ? 0 : 1;
+  const me = { id: self, self: true, ready: false, lost: false };
+  const peer = { id: 1 - self, self: false, ready: hosting, lost: false };
+  let now = 0;
+  let startAt = null;
+  let count = 0;
+  let state = { phase: 'idle', profile: 'E', code: null, self: null, gameId, players: [], ended: null, result: null, missing: [] };
+  const station = {
+    sent: [], wants: [], closed: false, readNet: null,
+    now: () => now,
+    on(type, callback) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(callback);
+      return () => listeners.get(type).delete(callback);
+    },
+    send(message) {
+      station.sent.push(message);
+      if (message.type === 'host' || message.type === 'join') {
+        setImmediate(() => {
+          update({ phase: 'lobby', code: 'ABCD', self, players: hosting ? [me] : [me, peer] });
+          if (hosting && count >= 0) setImmediate(() => update({ players: [me, peer] }));
+          tick();
+        });
+      }
+      if (message.type === 'ready') {
+        me.ready = true;
+        peer.ready = true;
+        setImmediate(() => update({}));
+      }
+    },
+    async close() { station.closed = true; },
+  };
+  const emit = (message) => { for (const callback of [...listeners.get(message.type) ?? []]) callback(message); };
+  const update = (changes) => {
+    state = { ...state, ...changes };
+    emit({ type: 'state', state });
+  };
+  const tick = () => {
+    if (station.closed || ++count > 2000) return;
+    now += slotLength;
+    // A joiner's host starts a few slots after it is ready.
+    if (startAt === null && me.ready && peer.ready && count > 4) {
+      startAt = now + slotLength;
+      emit({ type: 'match', roster: [0, 1], self, startAt, gameId });
+      update({ phase: 'countdown', countdown: 3 });
+      update({ phase: 'match' });
+    }
+    const inMatch = startAt !== null && now > startAt && !state.result;
+    const player = count % 2;
+    const seconds = (now - startAt) / 48000;
+    if (inMatch && vanish && seconds > 20) {
+      update({ ended: 'host-lost', phase: 'ended' });
+    } else if (inMatch) {
+      if (player === self) station.wants.push(station.readNet());
+      const heard = player !== self && count >= peerFrom;
+      if (heard) {
+        const lostNow = seconds >= 60;
+        emit({ type: 'heard', sender: player, phase: lostNow ? 1 : 0, bits: lostNow ? 600 : Math.floor(seconds * 100) - 40, at: now });
+      }
+      emit({ type: 'slot', layout: 'match', player, sent: player === self, late: false, heard: heard || player === self,
+        preamble: heard, snrDb: heard ? 15 : null, offset: player === self ? 24 : null });
+      if (seconds > 62) update({ phase: 'result', result: { winner: 'draw', final: true, order: [0, 1] } });
+    } else {
+      emit({ type: 'slot', layout: 'lobby', player, sent: player === self, late: false, heard: player !== self,
+        preamble: true, snrDb: 15, offset: 0 });
+    }
+    setImmediate(tick);
+  };
+  onEvent({ code: 'A08', detail: 'moved while starting' });
+  return station;
+}
+
+function netBench(options = {}, deps = {}) {
+  const b = bench({
+    openStation: async ({ path, onEvent }) => {
+      b.opened.push(path);
+      b.station = fakeStation({ onEvent, ...options });
+      return b.station;
+    },
+    onSlot: (message) => b.slots.push(message),
+    askTap: (message, action, label) => {
+      if (!message) return;
+      b.taps.push(label);
+      setImmediate(action);
+    },
+    ...deps,
+  });
+  b.slots = [];
+  return b;
+}
+
+test('NET host: starts when told, measures the match, gives a report and leaves', async () => {
+  const b = netBench({ hosting: true });
+  const running = b.runner.netHost(0, 3);
+  assert.deepEqual(b.opened, [0], 'opened inside the tap');
+  await running;
+  assert.deepEqual(b.station.sent, [{ type: 'host', gameId: 15, profileId: 3 }, { type: 'ready', ready: true }]);
+  assert.deepEqual(b.taps, ['Start with 2 devices']);
+  assert.equal(b.results.length, 1);
+  const [result] = b.results;
+  assert.equal(result.verdict, 'ok', result.reading);
+  const read = decodeReport(result.code).values;
+  assert.deepEqual([read.players, read.slot, read.profile], [2, 0, 'E']);
+  assert.deepEqual(read.lossPct, [null, 0, null, null, null, null]);
+  assert.equal(read.recalibrations, 1);
+  assert.deepEqual(b.station.wants.at(-1), { phase: 1, bits: 600 });
+  assert.equal(b.log.summary(), 'A08');
+  assert.ok(b.station.closed);
+  assert.equal(b.slots[0], null);
+  assert.ok(b.slots.length > 100);
+  assert.ok(b.progress.some((p) => p?.message.includes('Code ABCD, 2 devices. 30 s left.')));
+  await assertIdle(b);
+});
+
+test('NET join: ready at once, and lost frames show in the report', async () => {
+  const b = netBench({ hosting: false, peerFrom: 90 });
+  await b.runner.netJoin(0);
+  assert.deepEqual(b.station.sent, [{ type: 'join' }, { type: 'ready', ready: true }]);
+  assert.deepEqual(b.taps, []);
+  const read = decodeReport(b.results[0].code).values;
+  assert.equal(read.slot, 1);
+  assert.ok(read.lossPct[0] > 40 && read.lossPct[0] < 60, `${read.lossPct[0]}`);
+  assert.equal(b.results[0].verdict, 'bad');
+});
+
+test('NET: a host that goes silent partway gives a report marked as cut short', async () => {
+  const b = netBench({ hosting: false, vanish: true });
+  await b.runner.netJoin(0);
+  assert.equal(b.results[0].headline, 'Cut short');
+  assert.ok(decodeReport(b.results[0].code));
+  assert.match(b.results[0].reading, /host was not heard/);
+  assert.ok(b.station.closed);
+});
+
+test('NET join refuses a group that is in a game', async () => {
+  const b = netBench({ hosting: false, gameId: 1 });
+  await b.runner.netJoin(0);
+  assert.deepEqual(b.station.sent, [{ type: 'join' }]);
+  assert.deepEqual([b.results[0].headline, b.results[0].code], ['That group is in a game', null]);
+  assert.ok(b.station.closed);
+  await assertIdle(b);
+});
+
+test('NET: stop, a hidden page and a dead worker all close the station', async () => {
+  const during = async (act) => {
+    let slots = 0;
+    const b = netBench({ hosting: false }, { onSlot: () => { if (++slots === 40) act(b); } });
+    await b.runner.netJoin(0);
+    assert.ok(b.station.closed);
+    await assertIdle(b);
+    return shape(b);
+  };
+  assert.deepEqual(await during((b) => b.runner.stop()), []);
+  assert.deepEqual(await during((b) => b.runner.interrupt('the page was hidden')), [['NET', 0, 'A05']]);
+  let onEvent;
+  const b = netBench({ hosting: false }, {
+    openStation: async (options) => {
+      ({ onEvent } = options);
+      b.station = fakeStation({ hosting: false, onEvent });
+      return b.station;
+    },
+    onSlot: (message) => { if (message) onEvent({ code: 'S06', detail: 'died' }); },
+  });
+  await b.runner.netJoin(0);
+  assert.deepEqual(shape(b), [['NET', 0, 'S06']]);
+  assert.equal(b.log.summary(), 'A08 S06');
+});
+
+test('NET: a station that cannot open is reported', async () => {
+  const b = netBench({}, { openStation: async () => { throw new AudioError('S06', 'no worker'); } });
+  await b.runner.netJoin(0);
+  assert.deepEqual(shape(b), [['NET', 0, 'S06']]);
+  await assertIdle(b);
+});

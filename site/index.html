@@ -33,12 +33,31 @@
     #count { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 5rem; font-weight: 700; pointer-events: none; }
     #count { flex-direction: column; gap: var(--space); }
     #count > p { background: var(--bg); border: 2px solid var(--ink); border-radius: var(--radius); margin: 0 var(--space); padding: 0.25rem 0.75rem; font-size: 1.1rem; font-weight: 600; text-align: center; }
+    #count.note { justify-content: flex-start; padding-top: 3.75rem; }
     #count > span { background: var(--bg); border: 2px solid var(--ink); border-radius: var(--radius); width: 6rem; text-align: center; line-height: 1.3; }
     #overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: var(--space); }
     #overlay .panel { background: var(--bg); border-color: var(--ink); width: min(20rem, 100%); margin: 0; text-align: center; }
     #overlay .panel:focus { outline: none; }
     #overlay p { margin-bottom: calc(var(--space) / 2); }
     #overlay button { width: 100%; margin-top: calc(var(--space) / 2); }
+
+    #friends button.wide { width: 100%; margin-bottom: calc(var(--space) / 2); }
+    #friends-ready { min-height: 64px; font-size: 1.25rem; }
+    #friends-code { font-size: 2.5rem; margin-bottom: var(--space); }
+    #friends-code, #friends-found-code { text-align: center; }
+    #friends-count { font-size: 5rem; font-weight: 700; line-height: 1; text-align: center; }
+    #friends-status { font-weight: 600; min-height: 1.5em; }
+    #friends progress { display: block; width: 100%; height: 0.75rem; margin-bottom: var(--space); -webkit-appearance: none; appearance: none; border: 0; border-radius: var(--radius); overflow: hidden; background: var(--line); }
+    #friends progress::-webkit-progress-bar { background: var(--line); }
+    #friends progress::-webkit-progress-value { background: var(--ink); }
+    #friends progress::-moz-progress-bar { background: var(--ink); }
+    #friends-players { list-style: none; padding: 0; }
+    #friends-players li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0 var(--space); padding: 0.4rem 0; border-bottom: 1px solid var(--line); margin: 0; }
+    #friends-players .link { flex-basis: 100%; }
+    .bars { display: inline-flex; gap: 2px; margin-right: 0.5rem; vertical-align: -0.1em; }
+    .bars i { width: 0.5rem; height: 0.9rem; border: 2px solid var(--ink); }
+    .bars i.on { background: var(--ink); }
+    .advice { font-size: 0.9rem; }
   </style>
 </head>
 <body>
@@ -48,6 +67,31 @@
 
     <p><span id="offline" class="badge" role="status">Checking offline copy…</span></p>
     <p id="offline-help" class="muted" hidden></p>
+
+    <section class="panel" aria-labelledby="friends-title">
+      <h2 id="friends-title">Play with friends</h2>
+      <p>Two to six phones in one room, joined by sound. No network needed.</p>
+      <div class="fields">
+        <button id="friends-host" class="btn-primary" disabled>Start a game</button>
+        <button id="friends-join" disabled>Join</button>
+      </div>
+      <p id="friends-farewell" class="muted" role="status"></p>
+      <details>
+        <summary>Sound settings</summary>
+        <div class="fields">
+          <label>Sound mode (host)
+            <select id="friends-profile">
+              <option value="3">Usual (E)</option><option value="2">Wide (W)</option>
+              <option value="1">Robust (R)</option><option value="0">Narrow (N)</option>
+            </select>
+          </label>
+          <label>Audio path
+            <select id="friends-path"></select>
+          </label>
+        </div>
+        <p class="muted">Leave these alone unless the phones cannot hear each other.</p>
+      </details>
+    </section>
 
     <section class="panel" aria-labelledby="quads">
       <div class="game">
@@ -119,7 +163,6 @@
         </label>
       </div>
       <label class="check"><input id="sound" type="checkbox" checked> Sound</label>
-      <span class="badge">Play with friends: coming next</span>
     </section>
 
     <section class="panel">
@@ -131,6 +174,52 @@
     <p class="muted">Sound is processed on this device and never uploaded.
       Free software, GPL-3.0-or-later.</p>
     <noscript><p>This site needs JavaScript.</p></noscript>
+  </main>
+
+  <main class="page" id="friends" hidden>
+    <h1>Play with friends</h1>
+    <p id="friends-status" role="status" tabindex="-1"></p>
+    <progress id="friends-progress" max="1" aria-label="Progress" hidden></progress>
+    <p id="friends-count" aria-hidden="true" hidden></p>
+
+    <div id="friends-ask" class="panel" role="alertdialog" aria-labelledby="friends-ask-title" hidden>
+      <h2 id="friends-ask-title">Leave the game?</h2>
+      <button id="friends-stay" class="btn-primary wide">Stay</button>
+      <button id="friends-ask-leave" class="wide">Leave</button>
+    </div>
+
+    <div id="friends-choose" hidden>
+      <h2>Which game?</h2>
+      <div id="friends-games"></div>
+    </div>
+    <div id="friends-found" hidden>
+      <p id="friends-found-code" class="code"></p>
+      <button id="friends-theirs" class="btn-primary wide">Join them</button>
+      <button id="friends-anyway" class="wide">Start my own anyway</button>
+    </div>
+    <button id="friends-resume" class="btn-primary wide" hidden>Turn sound back on</button>
+    <button id="friends-retry" class="btn-primary wide" hidden>Try again</button>
+
+    <div id="friends-lobby" hidden>
+      <p class="muted">Code: the same on every phone in your game</p>
+      <p id="friends-code" class="code"></p>
+      <button id="friends-ready" class="btn-primary wide" aria-pressed="false">Ready</button>
+      <p id="friends-problem" role="status"></p>
+      <ul id="friends-players" aria-label="Players"></ul>
+      <div class="fields">
+        <label>Game
+          <select id="friends-game"></select>
+        </label>
+      </div>
+    </div>
+
+    <ul id="friends-advice" class="muted advice">
+      <li>Media volume about half.</li>
+      <li>Phones within about a metre, speakers not covered.</li>
+      <li>The high-pitched sounds may bother pets and children.</li>
+      <li id="friends-autolock" hidden>This phone may turn its screen off by itself, which stops the sound. Set Auto-Lock to Never while you play.</li>
+    </ul>
+    <button id="friends-leave" class="wide">Leave</button>
   </main>
 
   <div id="stage" hidden>
@@ -159,6 +248,7 @@
     });
   </script>
   <script type="module">
+    import { startFriends } from "./src/ui/friends.js";
     import { startMenu } from "./src/ui/menu.js";
     import { watchOffline } from "./src/ui/offline.js";
 
@@ -173,6 +263,7 @@
 
     document.documentElement.setAttribute("data-ready", "1");
     startMenu();
+    startFriends();
     watchOffline((status, installing) => {
       if (status === "ready") show("ok", "Ready offline");
       else if (status === "unsupported") {

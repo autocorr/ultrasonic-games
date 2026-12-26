@@ -2,6 +2,7 @@
 // LOOP test: the stimulus a phone plays to itself and the analysis of what its microphone heard.
 // Pure DSP. Anything that was not really heard is reported as null.
 
+import { countClipped } from '../audio/clipping.js';
 import { fft } from '../phy/fft.js';
 import { createMatchedFilter } from '../phy/matched-filter.js';
 
@@ -23,7 +24,6 @@ const MEAN_CHIRP_MIN = 0.4;
 const EARLY_PEAK_MIN = 0.3; // an earlier arrival must look like a chirp on its own
 const EARLY_PEAK_AMPLITUDE = 0.35; // and be at least this fraction of the strongest
 
-const CLIP_LEVEL = 0.99;
 const WINDOW = 1024;
 const FULL_SCALE_POWER = 0.5; // mean square of a full-scale sine
 
@@ -218,12 +218,7 @@ function bandPower(bins, sampleRate, low, high) {
 
 /** Whether any of the given [from, length] stretches reaches full scale. */
 function clips(samples, stretches) {
-  return stretches.some(([from, length]) => {
-    for (let i = Math.max(0, from); i < Math.min(samples.length, from + length); i++) {
-      if (Math.abs(samples[i]) >= CLIP_LEVEL) return true;
-    }
-    return false;
-  });
+  return stretches.some(([from, length]) => countClipped(samples.slice(Math.max(0, from), Math.max(0, from + length))) > 0);
 }
 
 /**

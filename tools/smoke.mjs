@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Runs the real pages in headless Firefox:  node tools/smoke.mjs [--shots DIR] [--dark] [--only pages|sound|quads|play] [--firefox PATH]
+// Runs the real pages in headless Firefox:  node tools/smoke.mjs [--shots DIR] [--dark] [--only pages|sound|quads|trios|play|friends|net] [--firefox PATH]
 //
 // Needs Firefox, nothing else: it is driven by WebDriver BiDi over Node's WebSocket. Uses a throwaway
 // profile, Firefox's fake microphone, and output volume 0, so it neither listens nor makes a sound.
@@ -38,32 +38,49 @@ const PREFS = {
   "app.update.enabled": false,
   "network.captive-portal-service.enabled": false,
   "network.connectivity-service.enabled": false,
+  "dom.disable_open_during_load": false, // the script opens a window for each phone
 };
 
-/** What the simulated room does to the page's own output before its microphone hears it. */
+/** What the simulated room does to the sound of a page before a microphone hears it. */
 const ROOM = { delayMs: 150, gain: 0.1, noise: 0.0075 };
 
-/** Runs in the page before its scripts: the microphone becomes the page's own output, delayed and noisy. */
-const LOOPBACK = `() => {
+/**
+ * Runs in each page before its scripts: the microphone hears the page's own output, delayed and noisy, and that of
+ * the other pages. Those are windows opened by the first one, which keeps the list of all that are on the air.
+ */
+const AIR = `() => {
   if (!navigator.mediaDevices) return; // about:blank
   const { delayMs, gain, noise } = ${JSON.stringify(ROOM)};
-  const air = new WeakMap();
   let context = null;
-  window.AudioContext = class extends window.AudioContext {
+  let mine = null;
+  // The first page makes the audio contexts of all, or each window would have a clock of its own and sound would break
+  // off between them.
+  const hub = window.opener ?? window;
+  window.RealContext = window.AudioContext;
+  window.AudioContext = class extends hub.RealContext {
     constructor(...args) { super(...args); context = this; }
   };
   navigator.mediaDevices.getUserMedia = async (constraints) => {
-    const mic = new MediaStreamAudioDestinationNode(context, { channelCount: 1 });
+    const phone = { context, speaker: new MediaStreamAudioDestinationNode(context, { channelCount: 1 }) };
+    const mic = new MediaStreamAudioDestinationNode(phone.context, { channelCount: 1 });
     const hiss = new AudioBuffer({ length: 96000, sampleRate: context.sampleRate });
     const data = hiss.getChannelData(0);
     for (let i = 0; i < data.length; i++) data[i] = noise * (2 * Math.random() - 1);
     const source = new AudioBufferSourceNode(context, { buffer: hiss, loop: true });
     source.connect(mic);
     source.start();
-    const delay = new DelayNode(context, { maxDelayTime: 1, delayTime: delayMs / 1000 });
-    const loss = new GainNode(context, { gain });
-    delay.connect(loss).connect(mic);
-    air.set(context, delay);
+    phone.input = new DelayNode(context, { maxDelayTime: 1, delayTime: delayMs / 1000 });
+    phone.input.connect(new GainNode(context, { gain })).connect(mic);
+    phone.others = []; // kept, or they might be collected as garbage
+    phone.hear = (other) => {
+      const heard = phone.context.createMediaStreamSource(other.speaker.stream);
+      heard.connect(phone.input);
+      phone.others.push(heard);
+    };
+    hub.onAir = (hub.onAir ?? []).filter((other) => other.context.state !== "closed");
+    for (const other of hub.onAir) { phone.hear(other); other.hear(phone); }
+    hub.onAir.push(phone);
+    mine = phone;
     for (const track of mic.stream.getTracks()) {
       track.getSettings = () => ({ ...constraints.audio, sampleRate: 48000 });
     }
@@ -71,7 +88,7 @@ const LOOPBACK = `() => {
   };
   const connect = AudioNode.prototype.connect;
   AudioWorkletNode.prototype.connect = function (...args) {
-    if (air.has(this.context)) connect.call(this, air.get(this.context));
+    if (mine?.context === this.context) for (const node of [mine.input, mine.speaker]) connect.call(this, node);
     return connect.apply(this, args);
   };
 }`;
@@ -121,7 +138,7 @@ function kill(child, signal) {
   }
 }
 
-/** One browser tab, driven over WebDriver BiDi. */
+/** The browser's first tab, driven over WebDriver BiDi. */
 async function connect(url) {
   const socket = new WebSocket(`${url}/session`);
   await new Promise((resolve, reject) => {
@@ -129,14 +146,14 @@ async function connect(url) {
     socket.onerror = () => reject(new Error("cannot reach Firefox"));
   });
   const waiting = new Map();
-  const problems = [];
+  const pages = new Map(); // by browsing context
   let nextId = 1;
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     if (message.type === "event") {
-      const { level, text, stackTrace } = message.params;
+      const { level, text, stackTrace, source } = message.params;
       if (message.method === "log.entryAdded" && (level === "error" || level === "warn")) {
-        problems.push(`${level}: ${text} ${stackTrace?.callFrames?.[0]?.url ?? ""}`);
+        pages.get(source.context)?.problems.push(`${level}: ${text} ${stackTrace?.callFrames?.[0]?.url ?? ""}`);
       }
       return;
     }
@@ -152,10 +169,29 @@ async function connect(url) {
   });
   await send("session.new", { capabilities: {} });
   await send("session.subscribe", { events: ["log.entryAdded"] });
-  const context = (await send("browsingContext.getTree")).contexts[0].context;
+  const contexts = async () => (await send("browsingContext.getTree")).contexts.map(({ context }) => context);
+  const add = (context) => {
+    const page = makePage(context, send);
+    pages.set(context, page);
+    return page;
+  };
+  const page = add((await contexts())[0]);
+  /** A window of its own, which AIR joins to the first page. */
+  page.open = async (address) => {
+    await page.eval(`void window.open("${address}", "_blank", "popup,width=${PHONE.width},height=${PHONE.height}")`);
+    const context = (await contexts()).find((id) => !pages.has(id));
+    const opened = add(context);
+    await opened.size(PHONE);
+    await opened.goto(address);
+    return opened;
+  };
+  page.close = () => socket.close();
+  return page;
+}
 
+function makePage(context, send) {
   const page = {
-    problems,
+    problems: [],
     send,
     goto: (address) => send("browsingContext.navigate", { context, url: address, wait: "complete" }),
     reload: () => send("browsingContext.reload", { context, wait: "complete" }),
@@ -210,7 +246,6 @@ async function connect(url) {
       await writeFile(join(SHOTS, `${name}-${viewport.width}${DARK ? "-dark" : ""}.png`), Buffer.from(data, "base64"));
       await page.size(PHONE);
     },
-    close: () => socket.close(),
   };
   return page;
 }
@@ -256,7 +291,7 @@ async function checkPages(page, base, stopServer) {
   step(`LOOP does not mistake another tone for its own, and reports A07: ${deaf.codes[0]}`);
   await page.shot("diag-failed");
 
-  await page.send("script.addPreloadScript", { functionDeclaration: LOOPBACK });
+  await page.send("script.addPreloadScript", { functionDeclaration: AIR });
   await stopServer();
   await assert.rejects(fetch(base), "the server is really gone");
   await page.goto(base);
@@ -301,7 +336,7 @@ async function checkPages(page, base, stopServer) {
 /** LOOP, LINK and recording. */
 async function checkSound(page, base) {
   // The page's own output, delayed by 150 ms and with noise, as its microphone.
-  await page.send("script.addPreloadScript", { functionDeclaration: LOOPBACK });
+  await page.send("script.addPreloadScript", { functionDeclaration: AIR });
   await page.goto(`${base}diag.html`);
   const paths = await page.eval(`[...document.getElementById("path").options].map((o) => Number(o.value))`);
   await page.tap("#run-all");
@@ -645,6 +680,150 @@ async function checkTrios(page, base) {
   noProblems(page);
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Three phones, each a window with the whole site, that hear only each other: a match of Quads from the lobby to the next one. */
+async function checkFriends(page, base) {
+  await page.send("script.addPreloadScript", { functionDeclaration: AIR });
+  await page.goto(base);
+  const phones = [page, await page.open(base), await page.open(base)];
+  const [host, ...guests] = phones;
+  const each = (work) => Promise.all(phones.map(work));
+  /** One after the other: Firefox can lose a tap while another window is being touched. */
+  const tapEach = async (selector) => { for (const phone of phones) await phone.tap(selector); };
+  const text = (id) => `document.getElementById("${id}").innerText`;
+  const shown = (selector) => `!document.querySelector("${selector}").closest("[hidden]")`;
+  const started = Date.now();
+  const since = () => `${((Date.now() - started) / 1000).toFixed(0)} s`;
+
+  await host.until(`!document.getElementById("friends-host").disabled`, "the menu");
+  await host.tap("#friends-host");
+  await host.tap("#friends-games button");
+  await host.until(shown("#friends-lobby"), "the host's lobby", 20000);
+  await host.shot("friends-alone", PHONE, "viewport");
+  for (const phone of guests) await phone.tap("#friends-join");
+  await each((phone) => phone.until(`${shown("#friends-lobby")} && document.querySelectorAll("#friends-players li").length === 3`, "all three", 40000));
+  const codes = await each((phone) => phone.eval(text("friends-code")));
+  assert.match(codes[0], /^[A-Z]{4}$/);
+  assert.deepEqual(codes, Array(3).fill(codes[0]));
+  step(`three phones meet by sound, code ${codes[0]}, after ${since()}`);
+  await host.shot("friends-lobby", PHONE, "viewport");
+
+  const begun = Date.now();
+  await tapEach("#friends-ready");
+  await host.until(`document.getElementById("friends-players").innerText.split("✓").length === 4 || ${shown("#stage")}`, "everyone to be ready", 20000);
+  await guests[0].shot("friends-ready", PHONE, "viewport");
+  await each((phone) => phone.until(`${shown("#stage")} && ${shown("#count")}`, "the countdown", 30000));
+  await guests[1].shot("friends-count", PHONE, "viewport");
+  await each((phone) => phone.until(`${shown("#stage")} && !${shown("#count")}`, "the start", 20000));
+  step(`the match begins ${((Date.now() - begun) / 1000).toFixed(1)} s after everyone is ready`);
+
+  const lose = async (phone) => {
+    for (let i = 0; i < 80 && !(await phone.eval(`/You are out/.test(${text("count")}) || ${shown("#overlay")}`)); i++) {
+      await phone.keys([" "]);
+      await sleep(40);
+    }
+  };
+  await lose(guests[0]);
+  await sleep(3000); // the others hear of it
+  await guests[1].shot("friends-match", PHONE, "viewport");
+  await guests[0].shot("friends-out", PHONE, "viewport");
+  await lose(guests[1]);
+  await each((phone) => phone.until(`${shown("#overlay")} && !document.querySelector("[data-main]").disabled`, "the final result", 30000));
+  const results = await each((phone) => phone.eval(text("overlay")));
+  assert.match(results[0], /You won/);
+  assert.match(results[1], /You came 3rd of 3[^]*Player 1 won/);
+  assert.match(results[2], /You came 2nd of 3[^]*Player 1 won/);
+  await host.shot("friends-won", PHONE, "viewport");
+  await guests[1].shot("friends-lost", PHONE, "viewport");
+  step(`all three agree who won, after ${since()}`);
+
+  await sleep(800); // the result ignores early taps
+  await tapEach("[data-main]");
+  await each((phone) => phone.until(`${shown("#stage")} && ${shown("#count")}`, "the next match", 40000));
+  step(`"Play again" on every phone starts the next match, after ${since()}`);
+  await each((phone) => phone.until(`!${shown("#count")}`, "the start", 20000));
+  await guests[0].eval("history.back()");
+  await guests[0].until(shown("#overlay"), "the question whether to leave");
+  await sleep(800);
+  await guests[0].tap("[data-quit]");
+  await guests[0].until(shown("#menu"), "the menu");
+  const joinLocked = `document.getElementById("friends-join").disabled`;
+  assert.equal(await guests[0].eval(joinLocked), true, "audio is still in use");
+  await guests[0].shot("friends-farewell", PHONE, "viewport");
+  await guests[0].until(`!${joinLocked}`, "the end of the old session", 8000);
+  await lose(guests[1]);
+  await host.until(`${shown("#overlay")} && /You won/.test(${text("overlay")}) && !document.querySelector("[data-main]").disabled`, "the second result", 40000);
+  step(`a player leaves a match, the others finish it, after ${since()}`);
+  await host.tap("[data-quit]");
+  await host.until(shown("#menu"), "the menu");
+  await guests[1].tap("[data-main]");
+  await guests[1].until(`${shown("#friends-status")} && /host left/.test(${text("friends-status")})`, "the news that the host left", 20000);
+  step(`the host leaves, and the last player is told, after ${since()}`);
+
+  await host.until(`!${joinLocked}`, "the end of the old session", 8000);
+  await host.tap("#friends-host");
+  await host.tap("#friends-games button");
+  await host.until(shown("#friends-lobby"), "a second session", 20000);
+  await host.eval(`(() => { const game = document.getElementById("friends-game"); game.value = 2; game.dispatchEvent(new Event("change")); })()`);
+  await guests[1].tap("#friends-leave");
+  await guests[1].until(`!${joinLocked}`, "the end of the old session", 8000);
+  await guests[1].tap("#friends-join");
+  await host.until(`document.querySelectorAll("#friends-players li").length === 2`, "a guest in the second session", 40000);
+  step(`a new session with the same phones, after ${since()}`);
+
+  await guests[1].until(`document.getElementById("friends-game").value === "2" && !document.getElementById("friends-ready").disabled`, "the news of the game", 20000);
+  await host.tap("#friends-ready");
+  await guests[1].tap("#friends-ready");
+  const two = [host, guests[1]];
+  await Promise.all(two.map((phone) => phone.until(`${shown("#stage")} && !${shown("#count")}`, "Trios to start", 40000)));
+  assert.equal(await guests[1].eval(`document.querySelector("#stage canvas").getAttribute("aria-label")`), "Trios game");
+  await host.shot("friends-trios", PHONE, "viewport");
+  for (let i = 0; i < 400 && !(await guests[1].eval(shown("#overlay"))); i++) { // raises the stack until it stays at the top
+    await guests[1].keys(["\uE008"]);
+    await sleep(60);
+  }
+  await Promise.all(two.map((phone) => phone.until(`${shown("#overlay")} && !document.querySelector("[data-main]").disabled`, "the result in Trios", 30000)));
+  assert.match(await host.eval(text("overlay")), /You won/);
+  assert.match(await guests[1].eval(text("overlay")), /You came 2nd of 2[^]*Player 1 won/);
+  step(`a match of Trios, with a winner both agree on, after ${since()}`);
+  for (const phone of phones) noProblems(phone);
+}
+
+/** NET between two phones, up to a code from each. */
+async function checkNet(page, base) {
+  await page.send("script.addPreloadScript", { functionDeclaration: AIR });
+  const address = `${base}diag.html`;
+  await page.goto(address);
+  const phones = [page, await page.open(address)];
+  const [host, guest] = phones;
+  const message = (pattern) => `${pattern}.test(document.getElementById("message").textContent)`;
+  await host.tap("#net-host");
+  await host.until(message(/Code [A-Z]{4}, 1 device/), "the host's session", 20000);
+  await guest.tap("#net-join");
+  await host.until(`document.getElementById("tap").textContent === "Start with 2 devices" && !document.getElementById("tap").hidden`, "the start button", 40000);
+  await host.shot("net-lobby", PHONE, "viewport");
+  await host.tap("#tap");
+  await guest.until(message(/\b[1-4]\d s left/), "the match", 60000);
+  await guest.shot("net-running");
+  await Promise.all(phones.map((phone) => phone.idle(90000)));
+  const codes = [];
+  for (const [slot, phone] of phones.entries()) {
+    const [{ title, badge, codes: [code] }] = await phone.results();
+    const seen = decodeReport(code).values;
+    assert.match(title, /^NET/);
+    // With E, half a cycle, a frame's airtime and the audio delay come to about 1 s.
+    assert.ok(seen.latencyMedianMs >= 700 && seen.latencyMedianMs <= 1300, `${seen.latencyMedianMs} ms`);
+    assert.ok(["Pass", "Too slow"].includes(badge), badge);
+    assert.deepEqual([seen.profile, seen.slot, seen.players, seen.recalibrations, seen.underruns], ["E", slot, 2, 0, 0]);
+    assert.deepEqual(seen.lossPct.map((loss) => loss === null), [0, 1, 2, 3, 4, 5].map((id) => id !== 1 - slot));
+    codes.push(code);
+    noProblems(phone);
+  }
+  await host.shot("net-result");
+  step(`NET runs for a minute between two phones: ${codes.join("  ")}`);
+}
+
 /** Runs one group of checks with its own server, profile and browser. */
 async function run(check) {
   const work = await mkdtemp(join(tmpdir(), "ultrasonic-smoke-"));
@@ -677,7 +856,7 @@ async function run(check) {
 }
 
 if (SHOTS) await mkdir(SHOTS, { recursive: true });
-const PARTS = { pages: checkPages, sound: checkSound, quads: checkQuads, trios: checkTrios, play: checkPlay };
+const PARTS = { pages: checkPages, sound: checkSound, quads: checkQuads, trios: checkTrios, play: checkPlay, friends: checkFriends, net: checkNet };
 const only = option("--only");
 await Promise.all((only ? [PARTS[only]] : Object.values(PARTS)).map(run));
 if (!process.exitCode) step("no console errors or warnings");

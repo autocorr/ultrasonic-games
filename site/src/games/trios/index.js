@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Trios: the game interface (architecture section 8).
 
-import { applyNet, livingOpponents, readNet } from "../shared/versus.js";
+import { applyNet, leftBits, livingOpponents, readNet } from "../shared/versus.js";
 import { tapAt } from "../shared/view.js";
 import { makeBot } from "./bot.js";
 import { Controls } from "./controls.js";
@@ -18,6 +18,7 @@ export default {
   step,
   readNet,
   applyNet,
+  leftBits,
   status: (state) => ({ phase: state.phase, lostAtTick: state.lostAtTick, opponentsLeft: livingOpponents(state).length }),
   layout,
   render,

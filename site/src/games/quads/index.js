@@ -2,7 +2,7 @@
 // Quads: the game interface (architecture section 8).
 
 import { makeBot } from "./bot.js";
-import { applyNet, livingOpponents, readNet } from "../shared/versus.js";
+import { applyNet, leftBits, livingOpponents, readNet } from "../shared/versus.js";
 import { tapAt } from "../shared/view.js";
 import { Controls } from "./controls.js";
 import { layout, render } from "./render.js";
@@ -17,6 +17,7 @@ export default {
   step,
   readNet,
   applyNet,
+  leftBits,
   status: (state) => ({ phase: state.phase, lostAtTick: state.lostAtTick, opponentsLeft: livingOpponents(state).length }),
   layout,
   render,

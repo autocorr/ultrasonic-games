@@ -10,6 +10,7 @@ const COUNTDOWN = 3;
 const COUNT_MS = 700;
 const RESULT_GUARD_MS = 700; // taps meant for the game must not press the result's buttons
 const BACK_STEPS = 2; // history entries during a game: the first Back pauses, the second leaves
+const MAX_TICKS_PER_FRAME = 300; // a match over sound that fell behind catches up this fast
 
 const readColors = () => {
   const style = getComputedStyle(document.documentElement);
@@ -39,10 +40,15 @@ function makeAudio() {
 
 /**
  * Plays one match on the full-screen `stage` until the person leaves it.
- * @param {{game: object, match: {state: object, tick: (input: object) => void, result?: () => {place: number}}, stage: HTMLElement,
- *   sound: () => boolean, again: () => object, describe: (match: object) => {title: string, lines: string[]},
+ *
+ * A match with `due` (see session/live.js) follows the match clock: it cannot be paused, the session decides its
+ * result, and there is no next match here. Its `describe` may also name the buttons and hold the main one back.
+ * @param {{game: object, match: {state: object, tick: (input: object) => void, result?: () => {place: number}, due?: () => number},
+ *   stage: HTMLElement, sound: () => boolean, again?: () => object,
+ *   describe: (match: object) => {title: string, lines: string[], main?: string, quit?: string, wait?: boolean},
  *   aimKey?: (n: number) => number|undefined}} options `again` makes the next match
- * @returns {Promise<void>} resolves when the person goes back to the menu
+ * @returns {Promise<"again"|"lobby"|"leave">} resolves when the person goes on or back: from a match over sound, "again"
+ *   asks for the next one and "lobby" only goes back
  */
 export function play({ game, match, stage, sound, again, describe, aimKey }) {
   const canvas = stage.querySelector("canvas");
@@ -60,13 +66,17 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const scheme = matchMedia("(prefers-color-scheme: dark)");
   const controls = game.makeControls();
+  const hintKind = matchMedia("(any-pointer: coarse)").matches ? "touch" : "keys";
   const listeners = []; // removed one by one: Safari before 15 has no `signal` option
   const listen = (target, type, handler, options) => {
     target.addEventListener(type, handler, options);
     listeners.push(() => target.removeEventListener(type, handler, options));
   };
 
+  const live = match.due ? match : null;
   let mode = "counting"; // counting, playing, paused, over
+  let asking = false; // whether to leave a match over sound, which goes on meanwhile
+  let shown = ""; // what the result says, to follow its changes
   let countFrom = null;
   let shownCount = 0;
   let last = null;
@@ -75,11 +85,19 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
   let view = null;
   let overAt = 0;
   let depth = window.history.state?.depth ?? 0;
-  let sounds = sound() ? openSounds() : null;
+  const soundsFor = () => {
+    if (!live) return openSounds();
+    try {
+      return makeSounds(live.context);
+    } catch {
+      return null;
+    }
+  };
+  let sounds = sound() ? soundsFor() : null;
   const awake = keepAwake();
 
   const hear = (name) => {
-    if (sound()) (sounds ??= openSounds())?.play(name);
+    if (sound()) (sounds ??= soundsFor())?.play(name);
   };
 
   function resize() {
@@ -95,10 +113,12 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
   }
   const draw = () => game.render(match.state, view);
 
-  function show(heading, lines, mainLabel, focus) {
+  function show(heading, lines, mainLabel, focus, quitLabel = "Back to menu") {
     title.textContent = heading;
     body.replaceChildren(...lines.map((line) => Object.assign(document.createElement("p"), { textContent: line })));
     main.textContent = mainLabel;
+    main.disabled = false;
+    quit.textContent = quitLabel;
     overlay.hidden = false;
     pauseButton.hidden = true;
     focus.focus({ preventScroll: true });
@@ -117,19 +137,30 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     hideOverlay();
   }
   function pause() {
-    if (mode !== "playing" && mode !== "counting") return;
-    mode = "paused";
+    if ((mode !== "playing" && mode !== "counting") || asking) return;
     count.hidden = true;
     controls.release();
-    show("Paused", [], "Resume", main);
+    if (live) {
+      asking = true;
+      show("Leave the match?", ["The game goes on while you decide."], "Keep playing", main, "Leave the match");
+    } else {
+      mode = "paused";
+      show("Paused", [], "Resume", main);
+    }
   }
   function finish(outcome) {
     mode = "over";
+    asking = false;
     overAt = performance.now();
     controls.release();
+    count.hidden = true;
     hear(outcome);
-    const { title: heading, lines } = describe(match);
-    show(heading, lines, "Play again", panel); // not the button: Space may still be on its way to drop a piece
+    showResult();
+  }
+  function showResult() {
+    const { title: heading, lines, main: mainLabel = "Play again", quit: quitLabel, wait = false } = describe(match);
+    show(heading, lines, mainLabel, panel, quitLabel); // not the button: Space may still be on its way to drop a piece
+    main.disabled = wait;
   }
 
   function countDown(now) {
@@ -151,24 +182,81 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     controls.begin(now);
   }
 
+  function tick(input, now, quiet = false) {
+    match.tick(input);
+    const { state } = match;
+    const names = new Set(state.events.map(soundFor).filter(Boolean));
+    if (names.has("clear") || names.has("big") || names.has("drop")) names.delete("lock");
+    if (!names.has("lost") && !quiet) for (const name of names) hear(name);
+    controls.follow(state, now);
+  }
+
   function advance(now) {
     debt = Math.min(debt + now - last, MAX_CATCH_UP_TICKS * TICK_MS);
     last = now;
     for (; debt >= TICK_MS; debt -= TICK_MS) {
-      match.tick(controls.take(now));
+      tick(controls.take(now), now);
       const { state } = match;
-      const names = new Set(state.events.map(soundFor).filter(Boolean));
-      if (names.has("clear") || names.has("big") || names.has("drop")) names.delete("lock");
-      if (!names.has("lost")) for (const name of names) hear(name);
-      controls.follow(state, now);
       const { phase, opponentsLeft } = game.status(state);
       if (phase !== 0) return finish(match.result?.().place === 1 ? "won" : "lost");
       if (state.opponents.length && !opponentsLeft) return finish("won");
     }
   }
 
+  /** The box over the board: a number with the hint under it, or a note alone. */
+  function say(number, note, top = false) {
+    count.hidden = asking || (!number && !note);
+    count.classList.toggle("note", top);
+    digit.hidden = !number;
+    hint.hidden = !note;
+    if (digit.textContent !== String(number)) digit.textContent = number;
+    if (hint.textContent !== note) hint.textContent = note; // announced once
+  }
+
+  /** One frame of a match over sound: the clock says how far the game should be, the session when it is over. */
+  function followMatch(now) {
+    const result = live.result();
+    const gone = live.gone();
+    if (result || gone) {
+      const said = JSON.stringify([result, gone]);
+      if (mode !== "over") finish(result ? (result.place === 1 ? "won" : "lost") : "");
+      else if (said !== shown) showResult();
+      shown = said;
+      return;
+    }
+    if (mode === "over") { // the result was taken back: a lost player was heard again
+      mode = "playing";
+      hideOverlay();
+    }
+
+    const wait = live.startsIn();
+    if (wait > 0) {
+      mode = "counting";
+      const left = Math.ceil(wait);
+      if (left !== shownCount && left <= COUNTDOWN) hear("count");
+      shownCount = left;
+      return say(left, game.hint?.[hintKind] ?? "");
+    }
+    if (mode === "counting") {
+      mode = "playing";
+      controls.begin(now);
+    }
+
+    const due = live.due();
+    const behind = due > MAX_CATCH_UP_TICKS; // what was pressed meanwhile is not replayed
+    for (let n = Math.min(due, MAX_TICKS_PER_FRAME); n > 0; n--) tick(behind ? {} : controls.take(now), now, behind);
+
+    const { phase, opponentsLeft } = game.status(match.state);
+    if (phase !== 0) say("", `You are out. ${opponentsLeft} still playing.`);
+    else say("", live.notice(), true);
+  }
+
   function loop(now) {
     frame = requestAnimationFrame(loop);
+    if (live) {
+      followMatch(now);
+      return draw(); // the others' boards change even while this one stands still
+    }
     if (mode === "counting") countDown(now);
     if (mode === "playing") {
       advance(now);
@@ -177,17 +265,22 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
   }
 
   return new Promise((resolve) => {
-    const leave = () => {
+    const leave = (how = "leave") => {
       cancelAnimationFrame(frame);
       for (const remove of listeners) remove();
       watcher.disconnect();
       audio?.context.suspend().catch(() => {});
-      if (depth) history.go(-depth);
       awake.then((lock) => lock.release());
       stage.hidden = true;
       count.hidden = true;
+      count.classList.remove("note");
+      digit.hidden = false;
       document.documentElement.classList.remove("in-game");
-      resolve();
+      // Going back takes a moment. Whoever is next must find the history as it was.
+      if (depth) {
+        window.addEventListener("popstate", () => resolve(how), { once: true });
+        history.go(-depth);
+      } else resolve(how);
     };
 
     // Going back pauses a game, and leaves from anywhere else. Entries are added only after a tap: browsers may skip others.
@@ -196,16 +289,26 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     };
     listen(window, "popstate", (e) => {
       depth = e.state?.depth ?? 0;
-      if (mode === "playing" || mode === "counting") pause();
-      else leave();
+      if ((mode === "playing" || mode === "counting") && !asking) pause();
+      else leave(live && mode === "over" ? "lobby" : "leave");
     });
     const settled = () => {
       if (mode !== "over" || performance.now() - overAt >= RESULT_GUARD_MS) return true;
       panel.focus({ preventScroll: true }); // the early tap has focused a button, which Space would press
       return false;
     };
+    const wake = () => {
+      if (live && live.context.state !== "running") live.context.resume().catch(() => {});
+    };
     const goOn = () => {
-      if (!settled()) return;
+      if (!settled() || main.disabled) return;
+      wake();
+      if (live) {
+        if (mode === "over") return leave(live.gone() ? "lobby" : "again");
+        asking = false;
+        holdBack();
+        return hideOverlay();
+      }
       if (sound()) openSounds();
       if (mode === "over") {
         match = again();
@@ -214,18 +317,23 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
       holdBack();
       startCount();
     };
-    listen(quit, "click", () => settled() && leave());
+    listen(quit, "click", () => settled() && leave("leave"));
     listen(main, "click", goOn);
     listen(pauseButton, "click", pause);
-    listen(document, "visibilitychange", () => document.visibilityState === "hidden" && pause());
+    listen(document, "visibilitychange", () => {
+      if (document.visibilityState !== "hidden") return;
+      if (live) controls.release();
+      else pause();
+    });
     listen(window, "blur", () => controls.release());
 
     const touch = (handler) => (event) => {
       event.preventDefault();
-      if (mode === "playing" || mode === "counting") handler(event);
+      if ((mode === "playing" || mode === "counting") && !asking) handler(event);
     };
     listen(canvas, "pointerdown", touch((e) => {
       if (e.pointerType === "mouse" && e.button !== 0) return;
+      wake();
       try {
         canvas.setPointerCapture(e.pointerId);
       } catch { /* the pointer is already gone */ }
@@ -246,12 +354,12 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     listen(window, "keydown", (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.code === "Escape" || e.code === "KeyP") {
-        if (mode === "paused") goOn();
+        if (mode === "paused" || asking) goOn();
         else pause();
         return e.preventDefault();
       }
       if (e.key === "Enter" && mode === "over" && document.activeElement === panel) return goOn();
-      if (mode !== "playing" && mode !== "counting") return;
+      if ((mode !== "playing" && mode !== "counting") || asking) return;
       const aim = /^Digit[1-9]$/.test(e.code) ? aimKey?.(Number(e.code.slice(5))) : undefined;
       if (aim !== undefined && match.state.opponents.length > 1) controls.add({ aim });
       if (!controls.uses(e.code)) return;
@@ -261,7 +369,8 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     listen(window, "keyup", (e) => controls.keyUp(e.code));
 
     canvas.setAttribute("aria-label", `${game.name} game`);
-    hint.textContent = game.hint?.[matchMedia("(any-pointer: coarse)").matches ? "touch" : "keys"] ?? "";
+    pauseButton.setAttribute("aria-label", live ? "Leave the match" : "Pause");
+    hint.textContent = game.hint?.[hintKind] ?? "";
     hint.hidden = !game.hint;
     stage.hidden = false;
     document.documentElement.classList.add("in-game");

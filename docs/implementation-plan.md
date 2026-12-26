@@ -11,11 +11,11 @@ we did. If work here shows the contract is wrong, change the architecture first 
 | M0 Scaffold | Published 2026-12-23 | Airplane-mode check on a phone |
 | M1 Audio probe | Built; T1 and T3 pass Gate 1 on path 0 | Gate 1 on T2, the iPhone |
 | M2 Physical layer | Built and audited 2026-12-23; first real links 2026-12-25, T1 and T3 both ways at 0.3 m, all profiles pass | Gate 2: 1 m passes both ways with T3's top edge toward T1, but not T1 to T3 with T3 turned round (K3). **Fails hand-held over a hard floor**, so profile E was added. Left: E hand-held, 2 m, T2 |
-| M3 Link and session | Not started | Gate 2 |
+| M3 Link and session | Built 2026-12-26; tested only in simulated air and headless Firefox. **Nothing of it has run on a real device** | Gate 3, which needs phones; Gate 2 is still open too |
 | M4 Falling blocks, solo | Built 2026-12-23; tested only in Node and headless Firefox | Tuning on real phones |
-| M5 Versus | Rules and bots built 2026-12-23; not connected to sound | M3, M4 |
+| M5 Versus | Rules and bots built 2026-12-23; matches over sound built 2026-12-26, tested only in simulated air and headless Firefox | Gate 3, then Gate 4 on real phones |
 | M6 Hardening | Not started | M5 |
-| M7 More games | *Trios* built 2026-12-23, solo and against bots; tested only in Node and headless Firefox | Tuning on real phones; M5 for real matches |
+| M7 More games | *Trios* built 2026-12-23, solo and against bots; tested only in Node and headless Firefox | Tuning on real phones |
 
 ## Decisions
 
@@ -161,15 +161,18 @@ Conclusions from the first model, which the second bears out:
 > - *Volume:* record the lowest passing level at each distance, and use it to correct the target SNRs.
 
 ### M3 Link and session
-- [ ] Modem worker thread (diagnostics runs the modem on the main thread)
-- [ ] Slot grid, loopback calibration, transmit scheduling
-- [ ] Transmit level control, tested in the virtual air with near, far and moving stations
-- [ ] Lobby, join, arming, countdown, peer loss, result
-- [ ] Virtual-air test: 2–6 full stations in Node with loss, clock error, delay changes and dropouts
-- [ ] `NET` test and slot timeline
+- [x] Modem worker thread; `LOOP` and `LINK` still run the modem on the main thread
+- [x] Slot grid, loopback calibration, transmit scheduling
+- [x] Transmit level control, tested in the virtual air with near, far and moving stations
+- [x] Lobby, join, arming, countdown, peer loss, result
+- [x] Virtual-air test: 2–6 full stations in Node with loss, clock error, delay changes and dropouts
+- [x] `NET` test and slot timeline
 
 > **Gate 3: does the network hold?** Run `NET` with 2, 3 and 4 phones, then 6 if available.
 > - *Pass:* under 10% loss per peer, and median latency under 1 s with 4 phones.
+>
+> **Open.** With profile E and 4 phones the mean latency is about 1.2 s by section 6.4's method, above the 1 s of R4 and of this gate. If E proves
+> necessary, decide whether to accept that; W and N stay below 1 s but do not survive the echo of a hard floor.
 
 ### M4 Falling blocks, solo
 Can run alongside M1–M3.
@@ -183,9 +186,9 @@ Can run alongside M1–M3.
 - [x] Attack totals, junk queue, cancelling, aiming, badges, opponent summaries
 - [x] Matches with bots over simulated slots: every player agrees who lost under 20% frame loss
 - [x] Practice matches against bots on one phone
-- [ ] Matches through the real modem, link and session code (needs M3)
-- [ ] The game keeps its clock when a phone stalls. Solo and practice games may slow down; a real match may not
-- [ ] Full lobby-to-rematch flow
+- [x] Matches through the real modem, link and session code
+- [x] The game keeps its clock when a phone stalls. Solo and practice games may slow down; a real match may not
+- [x] Full lobby-to-rematch flow
 
 > **Gate 4: is it fun?** Ten complete matches with 2 and 4 people, with no stuck session.
 
@@ -268,6 +271,37 @@ distance, place, the site version shown on the page, and each report code, plus 
 ## Worklog
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
+
+### 2026-12-26: link, session, `NET` and matches over sound
+**Nothing of this has run on a real device.** All numbers below come from simulated air or headless Firefox, so Gate 3 stays open.
+- **Built:** a modem worker with link and session, transmit level control, the lobby, matches of *Quads* and *Trios* over sound, and `NET`.
+- **In a real browser** (`tools/smoke.mjs`, parts `friends` and `net`): three windows with real worker, worklet and modem meet by sound, play, agree who
+  won, play again, leave, and open a new session. `NET` runs its minute between two windows; both codes decode, with 0% loss.
+- **Whole matches in simulated air:** 144 of 144 trials with E (2, 3, 4 and 6 players in *room*, *table* and *tile*) and 24 of 24 with N in *room* ended in
+  a result that all agree on. N cannot join in *tile*.
+- **Two receiver faults looked like echo.** A quiet phone right after a loud one was missed, because the loud one's last tones beat its preamble, or
+  because their echo made it look too little like a chirp. With both fixed, loss with E and 4 players falls from 1.9% to 0.1% in *tile* and from 1.6% to 0.6% in *table*; in
+  the worst pair of any run from 50% to 12% in *tile*. No frame was lost to collisions or timing. The receiver changed, so repeat `LINK` before comparing.
+- **Starting:** countdown 2, 1 instead of 3, 2, 1; no idle cycles after a match; arming in one cycle. From the last Ready to the start with E: 14.7 → 10.1 s with 2
+  players, 14.8 → 10.2 s with 4 (medians of 24). The price is more late starts (`G01`): none at no loss, 9 of 96 phones with 4 players at 20% loss, at most 0.8 s late. It was none before.
+- **Skipped audio:** 10 ms or more makes a phone unsure at once; both hear each other again after 3 to 4 cycles, not the 1 to 2 hoped for. A stall
+  that nobody notices takes about 5, at most 5.9 with 2 players, where it sometimes took over 8 and ended in `L03`.
+- **A host that stalls unnoticed** used to stay lost if it was off by whole slots, or if its frames covered everyone else's. The rules on who moves (architecture
+  6.1) now bring it back in all 240 runs made with the worst stall lengths; 6 of them show a passing `L03`, 5 of these with N and 3 players.
+- **Away while arming:** the host names the running match's cycle, since `GAME` frames alone fit several starts. None of about 1150 simulated returns began at a wrong time.
+- **Joining** at once takes with E 5 s for one phone, 14 s for three and 23 s for five (medians), at worst 41 s. Fewer beacons while several wait saves a cycle or two; more
+  would need another frame format.
+- **Offsets:** guests' frames reach the host about 230 samples after its slots begin. That is sound travelling a metre there and back (280), less what following the grid
+  takes off, and the same without any room. With echo offsets stay below 500 of the 1024 samples that the search allows, so it is harmless.
+- Clipping by a phone's own sound is no longer reported in a session. Leaving shows the menu at once and says goodbye in the background, at most 5 s; until then a new session cannot be opened.
+- **Cold audit, its findings fixed:** `NET` left out the airtime, so it showed 0.93 s where 4 phones with E really had 1.35 s, and would have passed Gate 3 wrongly; it now agrees with
+  the simulated delivery time to about 0.1 s. A phone that turned deaf declared itself the winner, and a deaf host ended everyone's match. A second host missed a group nearby in 7 of
+  16 tries, now in none of 16. A standstill was timed with a clock that may stop while a phone sleeps. A crash of the modem worker was not shown in a game.
+- **Latency with E, as `NET` now measures it in simulated air:** 2 phones about 1.0 s, 4 phones about 1.35 s (audio delays of 80 to 280 ms), so R4 is at its limit with two and missed with four.
+- **Trios over sound** also plays to an agreed result in headless Firefox.
+- **Known and left:** a host cannot tell a running match nearby; whether Safari passes audio between worklet and worker without the page's thread is unknown; field results will be worse than
+  the simulated loss, since `sim-net` gives every pair the same gain and has no automatic gain control.
+- **Next:** `ENV` and `LOOP` on T2, `LINK` with E hand-held over the hard floor (Gate 2), then `NET` with 2 to 4 devices (Gate 3).
 
 ### 2026-12-25: profile E and an echo-aware receiver
 - **Receiver:** a tone still ringing from the symbol before now counts as expected echo. In simulated rooms fitted to the

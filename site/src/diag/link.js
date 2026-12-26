@@ -5,6 +5,7 @@
 import { FRAME_TYPE, OPEN_SESSION, packFrame, unpackFrame } from '../link/frame.js';
 import { ChirpFinder, bandNoise, demodulate, inspect, modulate, rate, receive } from '../phy/modem.js';
 import { CHIRP_LENGTH, PROFILES, SAMPLE_RATE, TEST_BAND_PROFILES } from '../phy/profiles.js';
+import { TARGET_SNR_DB } from '../session/level.js';
 import { SEARCH_LEVELS, formatLevel } from './levels.js';
 
 /** @typedef {import('../phy/profiles.js').Profile} Profile */
@@ -381,9 +382,6 @@ export class LinkListener {
 }
 
 // ---- In words --------------------------------------------------------------------------
-
-/** Lowest SNR that should be enough, by profile (section 4.1, provisional). */
-export const TARGET_SNR_DB = Object.freeze({ N: 14, R: 8, W: 6, E: 6 });
 
 /** Events that a profile's final result justifies. */
 export function linkEvents({ profile, passed, snrMedianDb, lost }) {

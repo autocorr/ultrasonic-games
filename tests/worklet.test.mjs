@@ -95,3 +95,28 @@ test('overlapping playback never exceeds full scale, and all output channels mat
   assert.ok(left.every((v) => v === 1));
   assert.deepEqual(left, right);
 });
+
+function fakePort() {
+  const port = { sent: [], onmessage: null, postMessage: (m) => port.sent.push(structuredClone(m)) };
+  return port;
+}
+
+test('a second port gets the same audio, and each playback is answered on the port that asked', () => {
+  const node = new Processor();
+  const extra = fakePort();
+  // As across a real port: a transfer takes the buffer away.
+  node.port.postMessage = (m, transfer = []) => node.port.sent.push(structuredClone(m, { transfer }));
+  send(node, { type: 'connect', port: extra });
+  send(node, { type: 'play', id: 1, at: 128, samples: new Float32Array(4).fill(0.25) });
+  extra.onmessage({ data: { type: 'play', id: 1, at: 128, samples: new Float32Array(4).fill(0.25) } });
+  extra.onmessage({ data: { type: 'play', id: 2, at: -1, samples: new Float32Array(4) } });
+  quantum(node, 0, new Float32Array(128).fill(0.5));
+  assert.equal(quantum(node, 128)[0], 0.5); // both are played
+  for (let frame = 384; frame < 1536; frame += 128) quantum(node, frame); // 256 to 383 skipped
+  assert.deepEqual(of(node, 'played'), [{ type: 'played', id: 1, late: false }]);
+  assert.deepEqual(of({ port: extra }, 'played'), [{ type: 'played', id: 2, late: true }, { type: 'played', id: 1, late: false }]);
+  const audio = (port) => port.sent.filter((m) => m.type !== 'played');
+  assert.deepEqual(audio(extra), audio(node.port));
+  assert.deepEqual(audio(extra).map((m) => m.type), ['capture', 'gap', 'capture']);
+  assert.equal(audio(extra)[0].samples[0], 0.5);
+});

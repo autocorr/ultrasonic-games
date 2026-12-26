@@ -3,12 +3,14 @@
 
 import { openAudio } from '../audio/engine.js';
 import { AUDIO_PATHS, supportedPaths } from '../audio/paths.js';
+import { openStation } from '../session/client.js';
 import { offlineStatus, siteVersion, watchOffline } from '../ui/offline.js';
 import { keepAwake } from '../ui/wakelock.js';
 import { collectEnv } from './env.js';
 import { EVENT_CODES, EventLog } from './events.js';
 import { ALL_LEVELS, formatLevel } from './levels.js';
 import { TestRunner } from './run-tests.js';
+import { createSlotView } from './slot-view.js';
 import { createSpectrumView } from './spectrum-view.js';
 import { encodeWav } from './wav.js';
 
@@ -54,7 +56,7 @@ function showCodes() {
   $('codes').textContent = lines.join('\n');
 }
 
-function showResult({ test, title: name = test, path, code, event, verdict, headline, reading, advice, tones }) {
+function showResult({ test, title: name = test, path, code, event, verdict, headline, reading, advice, tones, devices }) {
   const title = path === null ? name : `${name} path ${path}: ${pathName(path)}`;
   const card = el('article', 'panel result',
     el('div', 'row', el('h3', '', title), el('span', `badge badge-${verdict}`, headline)));
@@ -72,6 +74,11 @@ function showResult({ test, title: name = test, path, code, event, verdict, head
       el('td', '', t.inBand ? (t.ok ? 'reached' : 'missed') : 'not required'));
     card.append(el('details', '', el('summary', '', 'Signal over noise, tone by tone'),
       el('table', '', el('tbody', '', ...tones.map(row)))));
+  }
+  if (devices) {
+    const row = (cell, ...texts) => el('tr', '', ...texts.map((text) => el(cell, '', text)));
+    card.append(el('table', '', el('thead', '', row('th', 'From', 'Frames lost', 'SNR')),
+      el('tbody', '', ...devices.map((d) => row('td', d.name, d.loss, d.snr)))));
   }
   $('results').append(card);
   $('results').hidden = false;
@@ -125,19 +132,31 @@ siteVersion().then((found) => {
 // ---- Running ----------------------------------------------------------------------
 
 const spectrum = createSpectrumView($('spectrum'), (text) => { $('peak').textContent = text; });
+const slots = createSlotView($('slots'));
 const starters = ['run-all', 'run-loop', 'run-env', 'listen', 'record', 'path', 'level',
-  'link-listen', 'link-send', 'link-profiles', 'link-band'].map($);
+  'link-listen', 'link-send', 'link-profiles', 'link-band', 'net-host', 'net-join', 'net-profile'].map($);
 
 const runner = new TestRunner({
   openAudio,
+  openStation,
+  onSlot(message, self) {
+    if (message === null) {
+      slots.clear();
+      $('slots-panel').hidden = true;
+      return;
+    }
+    $('slots-panel').hidden = false;
+    slots.push(message, self);
+  },
   log,
   keepAwake,
   collect: async (session) =>
     collectEnv({ nav: navigator, win: window, session, offline: await settledOfflineStatus() }),
   isHidden: () => document.visibilityState === 'hidden',
-  askTap(message, action) {
+  askTap(message, action, label = 'Tap to continue') {
     $('tap').hidden = message === null;
     if (message === null) return;
+    $('tap').textContent = label;
     showProgress({ message, fraction: 0 });
     $('tap').onclick = () => {
       $('tap').hidden = true;
@@ -174,6 +193,8 @@ $('link-listen').onclick = () => runner.linkListen(chosenPath());
 $('link-send').onclick = () => runner.linkSend(chosenPath(), {
   profileIds: [...$('link-profiles').value].map(Number), testBand: $('link-band').checked,
 });
+$('net-host').onclick = () => runner.netHost(chosenPath(), Number($('net-profile').value));
+$('net-join').onclick = () => runner.netJoin(chosenPath());
 $('listen').onclick = () => runner.listen(chosenPath());
 $('stop').onclick = () => {
   $('message').textContent = 'Stopping…';

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Opens microphone and speaker on one AudioContext and one sample counter (architecture section 4).
 
+import { countClipped } from './clipping.js';
 import { supportedPaths } from './paths.js';
 
 const MODEM_RATE = 48000;
 const PROCESSOR = 'ug-audio-io';
-const CLIP_LEVEL = 0.99;
 const CLOSE_TIMEOUT_MS = 2000;
 
 /** An audio failure, identified by an event code from architecture section 9.2. */
@@ -258,6 +258,7 @@ function createSession({ context, node, track, path, onEvent, release, undo }) {
   let silenceReported = false;
   let lastClip = -Infinity;
   let lastGap = -Infinity;
+  let microphoneEnded = null;
   let markReady;
   const ready = new Promise((resolve) => { markReady = resolve; });
 
@@ -271,14 +272,8 @@ function createSession({ context, node, track, path, onEvent, release, undo }) {
   };
 
   const checkLevels = (start, samples) => {
-    let zero = true;
-    let clipped = 0;
-    for (let i = 0; i < samples.length; i++) {
-      const v = samples[i];
-      if (v !== 0) zero = false;
-      if (v >= CLIP_LEVEL || v <= -CLIP_LEVEL) clipped++;
-    }
-    if (zero) {
+    const clipped = countClipped(samples);
+    if (samples.every((v) => v === 0)) {
       silent += samples.length;
       if (silent > rate && !silenceReported) {
         silenceReported = true;
@@ -327,7 +322,10 @@ function createSession({ context, node, track, path, onEvent, release, undo }) {
     emit('A05', `audio context ${context.state}`);
     Promise.resolve(context.resume()).catch(() => {});
   };
-  track.onended = () => emit('A05', 'microphone stopped');
+  track.onended = () => {
+    emit('A05', 'microphone stopped');
+    if (!closing) microphoneEnded?.();
+  };
   track.onmute = () => emit('A05', 'microphone muted by the system');
   undo.push(() => { node.onprocessorerror = null; context.onstatechange = null; track.onended = null; track.onmute = null; });
 
@@ -342,6 +340,7 @@ function createSession({ context, node, track, path, onEvent, release, undo }) {
     ready,
     sampleRate: rate,
     path,
+    context,
     trackSettings,
     get baseLatencyMs() { return ms(context.baseLatency); },
     get outputLatencyMs() { return ms(context.outputLatency); },
@@ -353,6 +352,19 @@ function createSession({ context, node, track, path, onEvent, release, undo }) {
     onCapture(callback) {
       listeners.add(callback);
       return () => { listeners.delete(callback); };
+    },
+
+    /**
+     * Gives the worklet a second port, see worklet.js. Throws if the browser cannot pass a port on.
+     * @param {MessagePort} port
+     */
+    connect(port) {
+      node.port.postMessage({ type: 'connect', port }, [port]);
+    },
+
+    /** @param {() => void} callback called if the microphone stops for good */
+    onMicrophoneEnd(callback) {
+      microphoneEnded = callback;
     },
 
     /**

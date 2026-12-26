@@ -70,6 +70,10 @@ phones exchange only small, repeated state summaries. There is no lockstep and n
 | `game` | Rules, rendering, 24-bit network state | Audio, slots |
 | `diag` | Tests, event codes, reports | Nothing; it may inspect every layer |
 
+The worklet and the worker talk directly through a message port, so a busy main thread never delays the modem. If the
+port cannot be passed on, the main thread relays. The game answers the worker's request for its state before each
+transmission; if the answer is late, the last state is sent again.
+
 `phy`, `link`, `session` and game rules must be pure JavaScript with no DOM or Web Audio use, so they
 run unchanged in Node. Clocks, randomness and I/O are passed in.
 
@@ -163,7 +167,7 @@ A frame is a preamble, then data symbols, then a silent guard. All lengths are s
 
 | Profile | Band (kHz) | Tones | Spacing | Symbol | Symbols | Slot (samples) | Slot (ms) |
 |---|---|---|---|---|---|---|---|
-| **N** narrow, default † | 17.5–19.5 | 8 | 250 Hz | 192 | 42 | 10 112 | 210.7 |
+| **N** narrow | 17.5–19.5 | 8 | 250 Hz | 192 | 42 | 10 112 | 210.7 |
 | **R** robust | 17.5–19.5 | 16 | 125 Hz | 384 | 31 | 13 952 | 290.7 |
 | **W** wide | 16.5–19.5 | 16 | 187.5 Hz | 256 | 31 | 9 984 | 208.0 |
 | **E** echo † | 16.5–19.5 | 2 sets of 16 | 93.75 Hz | 512 | 31 | 17 920 | 373.3 |
@@ -174,7 +178,8 @@ A frame is a preamble, then data symbols, then a silent guard. All lengths are s
 - The preamble is 1024 samples: a constant-amplitude linear chirp rising across the profile's band.
 - The guard is 1024 samples (21.3 ms). It absorbs reverberation, propagation and timing error.
 - The preamble and each symbol have 32-sample raised-cosine ramps at both ends, so that they do not click.
-- Everyone in a session must use the same profile. It is chosen in the UI and is not negotiated.
+- Everyone in a session must use the same profile. The host chooses it (E by default †). A joining phone searches for every
+  profile and takes that of the `BEACON` it reads.
 - **Test band T** moves a profile down so its band starts at 6 kHz. It is audible, and only
   diagnostics uses it, to separate modem faults from hardware that cannot pass high frequencies.
 
@@ -190,7 +195,8 @@ Applied in this order; every field is sent most significant bit first.
 5. **Mapping:** each group of 3 bits (N) or 4 bits (R, W, E) is the tone index in natural binary. In E, choice `c` in
    symbol `s` is tone `2c + (s mod 2)`.
 
-The receiver finds the chirp by matched filter. It receives from the strongest arrival, and if that fails the CRC, from
+The receiver finds the chirp by matched filter. Only places at least 75% as chirp-like as the best one count, because the last tones
+of a louder phone's frame just before can be stronger than a chirp. It receives from the strongest arrival, and if that fails the CRC, from
 the first arrival at least half as strong. It measures energy at each tone, allows for the noise and for echo lingering from
 the symbol before, and runs a soft-decision Viterbi decoder. A frame is accepted only if its CRC passes.
 
@@ -224,9 +230,23 @@ heard sample positions is its loopback delay `D`. To be heard at input sample `x
 sample `x − D`. `D` is measured with three chirps when audio starts and checked on every transmission.
 
 - Transmissions must start within ±4 ms of the grid. A phone that would miss this skips the slot (`L06`).
-- If `D` changes by more than 4 ms, the phone recalibrates before its next transmission (`A08`).
-- Payloads are read as late as possible: no more than 60 ms before playback is scheduled.
-- Receivers search ±10 ms around each expected slot, or continuously when they have no grid.
+- If `D` changes by more than 4 ms, the phone recalibrates before its next transmission (`A08`). Its own frame, heard and
+  read in full, is enough for that; otherwise it plays the three chirps again.
+- Calibration uses the profile's own chirp at uneven intervals, so that another phone's frames cannot be taken for it. It starts at
+  −18 dB and gets louder if needed. Not heard at 0 dB: `A07`, and the phone cannot play.
+- Payloads are read as late as possible: 60 ms before playback, and up to 150 ms on a phone that has been late.
+- Receivers search ±21 ms around each expected slot, or continuously when they have no grid. After three expected frames in a
+  row fail, they also search continuously.
+- **Unsure of the grid:** after its audio was suspended or 10 ms or more of it were skipped, a phone must not transmit until it has
+  heard a frame of its session. Any player's frame then restores the grid, for the host too: sender and cycle number tell
+  the slot. An unsure host that has heard nobody for 8 cycles, or is alone, goes on with its own grid. 24 slots unsure is `L05`.
+- **Two grids:** a skip that nobody noticed can make two phones talk at the same time, deaf to each other. So a phone leaves out one payload
+  to listen: after 2 overdue frames if it follows another phone's grid, after 5 if it leads, and again after 4 more payloads.
+- **Off the grid:** when a phone hears a player between its slots, or in a wrong one, the one of the two that hears nobody else has to move, never both:
+  - It moves at once to a player it follows, unless that player's heard mask names nobody else while this phone has heard a third player in the last 4 cycles.
+  - It moves to any player whose heard mask names a third once it has itself heard nobody in place for 2 cycles.
+  - If both are alone, it waits 4 cycles for a player with a lower number and 8 for one with a higher number.
+- **Own frames unheard:** after 4 in a row, the calibration chirps replace payloads until they are heard, ever louder.
 
 ### 6.2 Frame format
 
@@ -247,7 +267,7 @@ not allowed.
 | 0 | `BEACON` | session ID 16, roster mask 6, game ID 4, protocol version 4, joinable 1, reserved 1 |
 | 1 | `JOIN` | nonce 16, protocol version 4, reserved 12 |
 | 2 | `GRANT` | nonce 16, assigned slot 3, result 3, roster mask 6, reserved 4 |
-| 3 | `MEMBER` | ready 1, armed 1, match number 8, heard mask 6, reported player 3, SNR of that player 4, last result 3, reserved 6 |
+| 3 | `MEMBER` | ready 1, armed 1, match number 8, heard mask 6, reported player 3, SNR of that player 4, last result 3, second answer 1, reserved 5 |
 | 4 | `START` | match number 8, countdown 4, roster mask 6, game ID 4, options 8, reserved 2 |
 | 5 | `GAME` | phase 2, heard mask 6, game state 24 |
 | 6 | `LEAVE` | reason 4, reserved 28 |
@@ -257,6 +277,7 @@ not allowed.
 - `GRANT` result: 0 accepted, 1 full, 2 version mismatch, 3 match in progress.
 - `MEMBER` reports each other rostered player in turn, one per cycle. SNR is in 2 dB steps, 0–14, and 15
   means not heard.
+- `MEMBER` second answer: sent 3 slots after the player's own, see Arming.
 - `MEMBER` last result: winning player 0–5, 6 draw, 7 none. Disagreement raises `G02`.
 - `GAME` phase: 0 playing, 1 lost, 2 left, 3 reserved.
 - Reserved bits are sent as 0 and ignored on receipt.
@@ -273,12 +294,12 @@ number of earlier frames, must lead to the same state.
 `latency = wait for own slot + airtime + audio pipeline`. This table assumes a 100 ms pipeline †.
 Worst case means the action just missed its slot. Each lost frame adds one cycle.
 
-| Players | N mean / worst (ms) | R mean / worst (ms) | W mean / worst (ms) |
-|---|---|---|---|
-| 2 | 500 / 711 | 660 / 951 | 495 / 703 |
-| 3 | 605 / 921 | 805 / 1241 | 599 / 911 |
-| 4 | 711 / 1132 | 951 / 1532 | 703 / 1119 |
-| 6 | 921 / 1553 | 1241 / 2113 | 911 / 1535 |
+| Players | N mean / worst (ms) | R mean / worst (ms) | W mean / worst (ms) | E mean / worst (ms) |
+|---|---|---|---|---|
+| 2 | 500 / 711 | 660 / 951 | 495 / 703 | 825 / 1199 |
+| 3 | 605 / 921 | 805 / 1241 | 599 / 911 | 1012 / 1572 |
+| 4 | 711 / 1132 | 951 / 1532 | 703 / 1119 | 1199 / 1945 |
+| 6 | 921 / 1553 | 1241 / 2113 | 911 / 1535 | 1572 / 2692 |
 
 Games must stay fair and readable with a 2 s delay.
 
@@ -289,26 +310,40 @@ IDLE ─ host ─► LOBBY ─ all ready ─► ARMING ─ all armed ─► COUN
      └ join ─► JOINING ─ granted ─► LOBBY
 ```
 
-- **Host:** listens for 2 s. If it hears another session it offers to join that instead (`L01`).
+- **Host:** listens for two lobby cycles and one slot. If it hears another session it offers to join that instead (`L01`). It cannot
+  tell a session that is in a match.
   Otherwise it picks a random session ID and sends `BEACON` in slot 0.
 - **Join:** after a `BEACON`, sends `JOIN` with a random nonce in a random free slot each cycle until a
-  `GRANT` echoes the nonce. It gives up after 12 cycles (`L02`).
-- **Host slot use in the lobby:** `GRANT` when one is pending, otherwise `BEACON`, with a `BEACON` at
-  least every second cycle.
+  `GRANT` echoes the nonce. When only one place is left it skips a cycle at random half of the time, so that two joining phones do not collide
+  for ever. It gives up after 12 cycles (`L02`), counted afresh while the host is granting others. The same nonce always gets the same slot.
+- **Host slot use in the lobby:** `BEACON` at least every second cycle, or every third while several phones wait for a `GRANT`. In between,
+  `GRANT` if one is pending, otherwise `MEMBER`.
 - **Session code:** every phone shows four characters derived from the session ID, so players can
   confirm they are together.
 - **Arming:** the host sends `START` with countdown 15 until every member reports `armed` for that
-  match number. After 8 cycles it returns to the lobby and names the missing player.
-- **Countdown:** the host sends `START` with countdown 4, 3, 2, 1, once per lobby cycle. The match
+  match number. After 8 cycles it returns to the lobby and names the missing player. A player's own slot may come too soon after
+  `START` to answer it, so a member answers again 3 slots later if that slot is nobody's. Arming then takes one cycle.
+- **Countdown:** the host sends `START` with countdown 2, 1, once per lobby cycle. The match
   layout and clock begin one lobby cycle after countdown 1. Hearing any one of these is enough.
-- **Late start:** a player who missed them all starts from the first `GAME` frame heard (`G01`).
+- **Late start:** a player who missed them all starts from the first `GAME` frame heard (`G01`). A match begins on a lobby cycle
+  boundary, which with the frame's sender and cycle number gives the start.
+- **Running match:** a phone that was suspended since the arming cannot tell the start that way. While the host has not heard a player in the match, it
+  replaces every second `GAME` with `START` countdown 0, whose options field is the match's cycle number (every eighth once that player is
+  lost; up to cycle 255). It starts a late phone, and corrects a match clock that disagrees.
 - **Match clock:** counted in samples from match start on the slot grid. All phones share it.
 - **Peer loss:** a player unheard for 8 cycles is lost (`L03`). If heard again before the result
   settles, they return.
+- **Out of touch:** a phone that hears nobody at all may itself be the deaf one, so it does not win. It plays on and listens. After 16 cycles its match
+  ends without a winner. A host with more than one opponent then leaves the session, so that the others can finish their match.
 - **Result:** the last player still playing wins. If all have lost, the latest loss time wins, and
-  equal times draw. A result is final after 3 cycles with no change.
-- **Return:** the host's `BEACON` moves everyone back to the lobby layout. If the host is gone, the
-  session ends.
+  equal times draw. A result is final after 3 cycles with no change, once the others' heard masks show that they have this phone's state,
+  and after 8 cycles in any case.
+- **Return:** once its result is final, the host goes back to the lobby layout from its next slot, and sends only `BEACON` for the first three
+  cycles. Others stop sending when their result is final, until a `BEACON` moves them back too. If the host is gone, the session ends.
+- **Dropped:** a member that is missing from the roster in two `BEACON`s in a row joins again by itself.
+- **Leaving:** a phone sends `LEAVE` in its next two slots, then stops. That takes up to 5 s, in the background: the menu shows at once, but
+  no new session may open audio before the old one has closed it. When the host leaves the lobby, the session ends.
+- **Hidden page or call:** the phone stays in the session and catches up if it is back before the others count it as lost.
 
 **Seed.** `seed = mix32(sessionId × 65536 + matchNumber)`, where `mix32` is the MurmurHash3 32-bit
 finalizer. Each use of randomness takes a separate stream, `mulberry32(mix32(seed XOR streamId))`.
@@ -347,6 +382,9 @@ export default {
 - When a player falls silent (`L03`), the session calls `applyNet` with phase left and the game's bits for "left without losing".
 - When `phase` is lost, the 24 bits are defined for every game: 8 game-specific bits, then the loss
   time (16 bits, in 0.1 s on the match clock).
+- A game may give `leftBits(tenths)`, the 24 bits for "left without losing" at that time on the match clock.
+- **Real matches** follow the match clock: a phone that stalled catches up without input, never slows down, and cannot pause.
+- Game ID 15 is the `NET` test, not a game.
 - Hazards must be visible for at least 0.5 s before they take effect.
 - A hazard may go to one opponent. Only the sender decides whom, and says so in its state, so phones never need to agree.
 - **Practice:** a match against computer players on one phone. Players exchange only the 24-bit state, in turn, with
@@ -545,6 +583,12 @@ are "not measured"; noise floor and clipping are still reported.
 
 It also shows a live spectrum, a slot timeline and an event log, and can export 10 s of raw audio as WAV.
 
+`NET` is a real session and match with game ID 15, so it tests the code that games use. Its 24-bit state is the time on the match clock, in
+10 ms, at which the frame's payload was read. After 60 s every phone reports itself lost at that time, which ends the match. Latency is
+the time from an action to its arrival at this phone, for actions spread evenly over the test: every moment since the last payload received counts
+until the next one arrives, so waiting, airtime and lost frames are included. The delay inside the microphone is not seen, so it reads up to 0.1 s low. A host stays 12 slots after its own result, so that the others get theirs. A run
+that ends after 10 to 55 s gives a code, but is shown as cut short. The limit of 1 s for the median is judged with up to 4 devices.
+
 ### 9.1 Report codes
 
 A report looks like `2A05-HGFE-…`. It contains, in order:
@@ -592,6 +636,7 @@ Codes are stable: a retired code is never reused. The log shows a count, such as
 | `S03` | No audio worklet | `P03` | Weak signal |
 | `S04` | Offline cache incomplete | `P04` | Frames from another session |
 | `S05` | Protocol version mismatch | `P05` | Echo longer than the guard |
+| `S06` | Modem worker did not start | | |
 | `A01` | Microphone permission denied | `L01` | Another session is active nearby |
 | `A02` | No microphone found | `L02` | Join timed out |
 | `A03` | Sample rate is not 48 kHz | `L03` | Player lost |
@@ -600,7 +645,7 @@ Codes are stable: a retired code is never reused. The log shows a count, such as
 | `A06` | Microphone is silent | `L06` | Transmission skipped: too late |
 | `A07` | Own transmission not heard | `L07` | Join refused |
 | `A08` | Loopback delay changed | `G01` | Match started late |
-| `A09` | Microphone clipping | `G02` | Phones reported different results |
+| `A09` | Microphone clipping; in a session, not by the phone's own sound | `G02` | Phones reported different results |
 | `A10` | Audio underrun | | |
 
 ### 9.3 The `LINK` run

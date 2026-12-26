@@ -104,7 +104,7 @@ button, .btn {
   touch-action: manipulation;
 }
 .btn-primary { background: var(--ink); color: var(--bg); }
-button:disabled, .btn[aria-disabled="true"] {
+button:disabled, select:disabled, .btn[aria-disabled="true"] {
   border-style: dashed;
   border-color: var(--muted);
   background: transparent;

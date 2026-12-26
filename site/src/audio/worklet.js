@@ -4,6 +4,8 @@
 //
 // In:  {type:'play', id, at, samples}   samples[0] is played at sample `at`, or not at all
 //      {type:'stop'}
+//      {type:'connect', port}           a second port (the modem worker's): it gets all of the below too,
+//                                       and may send 'play'; 'played' goes back to the port that asked
 // Out: {type:'capture', start, samples} 1024-sample blocks of input channel 0
 //      {type:'played', id, late}        sent when playback starts, or when it was too late
 //      {type:'gap', at, length}         the counter jumped: rendering was skipped
@@ -19,12 +21,17 @@ class AudioIoProcessor extends AudioWorkletProcessor {
     this.blockStart = 0;
     this.expected = null;
     this.stopped = false;
+    this.extra = null;
     this.port.onmessage = (event) => this.onMessage(event.data);
   }
 
-  onMessage(message) {
+  onMessage(message, from = this.port) {
     if (message.type === 'play') {
-      this.queue.push({ id: message.id, at: message.at, samples: message.samples, started: false });
+      this.queue.push({ id: message.id, at: message.at, samples: message.samples, from, started: false });
+    } else if (message.type === 'connect') {
+      const { port } = message;
+      this.extra = port;
+      port.onmessage = (event) => this.onMessage(event.data, port);
     } else if (message.type === 'stop') {
       this.queue = [];
       this.stopped = true;
@@ -34,7 +41,10 @@ class AudioIoProcessor extends AudioWorkletProcessor {
   flush() {
     if (this.fill === 0) return;
     const samples = this.fill === CAPTURE_BLOCK ? this.block : this.block.slice(0, this.fill);
-    this.port.postMessage({ type: 'capture', start: this.blockStart, samples }, [samples.buffer]);
+    const message = { type: 'capture', start: this.blockStart, samples };
+    // The second port takes a copy (no transfer list), before the buffer is given away.
+    if (this.extra) this.extra.postMessage(message);
+    this.port.postMessage(message, [samples.buffer]);
     this.block = new Float32Array(CAPTURE_BLOCK);
     this.fill = 0;
   }
@@ -49,7 +59,9 @@ class AudioIoProcessor extends AudioWorkletProcessor {
 
     if (this.expected !== null && frame !== this.expected) {
       this.flush();
-      this.port.postMessage({ type: 'gap', at: this.expected, length: frame - this.expected });
+      const gap = { type: 'gap', at: this.expected, length: frame - this.expected };
+      if (this.extra) this.extra.postMessage(gap);
+      this.port.postMessage(gap);
     }
     this.expected = frame + length;
 
@@ -74,7 +86,7 @@ class AudioIoProcessor extends AudioWorkletProcessor {
       // Lateness is decided here, against the block actually being rendered, so it is exact.
       if (!item.started) {
         if (item.at < frame) {
-          this.port.postMessage({ type: 'played', id: item.id, late: true });
+          item.from.postMessage({ type: 'played', id: item.id, late: true });
           continue;
         }
         if (item.at >= end) {
@@ -82,7 +94,7 @@ class AudioIoProcessor extends AudioWorkletProcessor {
           continue;
         }
         item.started = true;
-        this.port.postMessage({ type: 'played', id: item.id, late: false });
+        item.from.postMessage({ type: 'played', id: item.id, late: false });
       }
       const from = Math.max(frame, item.at);
       const to = Math.min(end, item.at + item.samples.length);
