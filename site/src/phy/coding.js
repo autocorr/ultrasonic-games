@@ -51,7 +51,7 @@ export function encodeBits(frame, profile) {
   return out;
 }
 
-/** Tone number of each symbol, most significant bit first. */
+/** Tone number of each symbol: its bits, most significant first, choose a tone of the set whose turn it is. */
 export function encodeTones(frame, profile) {
   const bits = encodeBits(frame, profile);
   const tones = new Uint8Array(profile.symbols);
@@ -59,7 +59,7 @@ export function encodeTones(frame, profile) {
     const symbol = Math.floor(i / profile.bitsPerSymbol);
     tones[symbol] = (tones[symbol] << 1) | bits[i];
   }
-  return tones;
+  return tones.map((choice, symbol) => choice * profile.sets + (symbol % profile.sets));
 }
 
 /**

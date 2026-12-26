@@ -19,7 +19,8 @@ const TEST_BAND_LOW = 6000;
  * @property {boolean} testBand
  * @property {number} low band edge, Hz
  * @property {number} high band edge, Hz
- * @property {number} tones
+ * @property {number} tones in all sets together
+ * @property {number} sets symbols take turns with this many sets of tones, so that echo of one is not taken for the next
  * @property {number} spacing Hz between tones
  * @property {number} bitsPerSymbol
  * @property {number} symbolLength
@@ -30,12 +31,12 @@ const TEST_BAND_LOW = 6000;
  */
 
 /** @returns {Readonly<Profile>} */
-function profile(id, name, low, high, tones, symbolLength, testBand = false) {
-  const bitsPerSymbol = Math.log2(tones);
+function profile(id, name, low, high, tones, symbolLength, { sets = 1, testBand = false } = {}) {
+  const bitsPerSymbol = Math.log2(tones / sets);
   const symbols = Math.ceil(CODED_BITS / bitsPerSymbol);
   const frameLength = CHIRP_LENGTH + symbols * symbolLength;
   return Object.freeze({
-    id, name, testBand, low, high, tones, bitsPerSymbol, symbolLength, symbols, frameLength,
+    id, name, testBand, low, high, tones, sets, bitsPerSymbol, symbolLength, symbols, frameLength,
     spacing: (high - low) / tones,
     bits: symbols * bitsPerSymbol,
     slotLength: frameLength + GUARD_LENGTH,
@@ -47,11 +48,12 @@ export const PROFILES = Object.freeze([
   profile(0, 'N', 17500, 19500, 8, 192),
   profile(1, 'R', 17500, 19500, 16, 384),
   profile(2, 'W', 16500, 19500, 16, 256),
+  profile(3, 'E', 16500, 19500, 32, 512, { sets: 2 }),
 ]);
 
 /** The same profiles moved down to 6 kHz: audible, for diagnostics only. */
 export const TEST_BAND_PROFILES = Object.freeze(PROFILES.map((p) =>
-  profile(p.id, p.name, TEST_BAND_LOW, TEST_BAND_LOW + p.high - p.low, p.tones, p.symbolLength, true)));
+  profile(p.id, p.name, TEST_BAND_LOW, TEST_BAND_LOW + p.high - p.low, p.tones, p.symbolLength, { sets: p.sets, testBand: true })));
 
 /** Centre frequency of tone `k`, Hz. */
 export const toneHz = (p, k) => p.low + (k + 0.5) * p.spacing;

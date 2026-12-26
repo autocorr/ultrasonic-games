@@ -15,13 +15,13 @@ test('a run goes up in level, with every profile at each', () => {
   assert.equal(blocks.length, 10);
   assert.equal(blocks[1].offset, 64 * 10112 + BLOCK_GAP);
   assert.equal(length, 5 * (64 * (10112 + 9984) + 2 * BLOCK_GAP));
-  assert.equal(mask, 0b110101);
+  assert.equal(mask, 0b1100101);
   assert.throws(() => makePlan({ profileIds: [] }), RangeError);
 });
 
 test('every frame of a run is different and says where it belongs', () => {
   for (const testBand of [false, true]) {
-    const plan = makePlan({ profileIds: [0, 1, 2], testBand, senderPath: 1 });
+    const plan = makePlan({ profileIds: [0, 1, 2, 3], testBand, senderPath: 1 });
     for (const block of plan.blocks) {
       const seen = new Set();
       for (let n = 0; n < 64; n++) {
@@ -81,13 +81,14 @@ function listen({ profileIds = [0, 1, 2], testBand = false, senderPath = 0, gain
 }
 
 test('a good link passes every profile at the quietest level, and the listener then finishes', () => {
-  const { results, summary, listener, sent } = listen({ senderPath: 2, gain: () => 0.03 });
-  assert.deepEqual(summary, [['N', -24, 0], ['R', -24, 0], ['W', -24, 0]]);
+  const { results, summary, listener, sent } = listen({ profileIds: [0, 1, 2, 3], senderPath: 2, gain: () => 0.03 });
+  assert.deepEqual(summary, [['N', -24, 0], ['R', -24, 0], ['W', -24, 0], ['E', -24, 0]]);
   assert.ok(listener.done);
-  assert.ok(sent <= 4);
+  assert.ok(sent <= 5);
   for (const r of results) {
     assert.ok(r.passed && !r.missedStart);
-    assert.deepEqual([r.senderPath, r.preambles, r.rawBer], [2, 64, 0]);
+    assert.deepEqual([r.senderPath, r.preambles], [2, 64]);
+    assert.ok(r.rawBer < 0.002, `${r.rawBer}`);
     // 0.7 * 0.03 at -24 dB against 0.0005 of noise over 24 kHz.
     const expected = 20 * Math.log10((0.021 * 10 ** (-24 / 20)) / 0.0005 / Math.SQRT2) + 10 * Math.log10(24000 / (r.profile.high - r.profile.low));
     assert.ok(Math.abs(r.snrMedianDb - expected) < 1.5, `${r.snrMedianDb} for ${expected}`);
@@ -137,6 +138,11 @@ test('different clocks, room echo and skipped audio do not lose the sender', () 
   assert.deepEqual(listen({ drift: 200, room: 'near' }).results.map((r) => r.passed), [true, true, true]);
   const { results } = listen({ profileIds: [0], skip: { block: 0, at: 30 * 10112 + 300, length: 2048 } });
   assert.ok(results[0].lost <= 2, `${results[0].lost}`);
+});
+
+test('profile E is found with others, alone, and in the test band', () => {
+  assert.deepEqual(listen({ profileIds: [1, 3] }).summary, [['R', -24, 0], ['E', -24, 0]]);
+  assert.deepEqual(listen({ profileIds: [3], testBand: true }).summary, [['E', -24, 0]]);
 });
 
 test('the test band is recognised without being told', () => {

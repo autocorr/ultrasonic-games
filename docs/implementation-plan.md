@@ -10,7 +10,7 @@ we did. If work here shows the contract is wrong, change the architecture first 
 | Design documents | Revised 2026-12-23 with the decisions below | |
 | M0 Scaffold | Published 2026-12-23 | Airplane-mode check on a phone |
 | M1 Audio probe | Built; T1 and T3 pass Gate 1 on path 0 | Gate 1 on T2, the iPhone |
-| M2 Physical layer | Built and audited 2026-12-23; first real links 2026-12-25, T1 and T3 both ways at 0.3 m, all profiles pass | Gate 2: 1 m passes both ways with T3's top edge toward T1, but not T1 to T3 with T3 turned round (K3). **Fails hand-held over a hard floor**, so the modem needs to cope with more echo. Left: that, 2 m, T2 |
+| M2 Physical layer | Built and audited 2026-12-23; first real links 2026-12-25, T1 and T3 both ways at 0.3 m, all profiles pass | Gate 2: 1 m passes both ways with T3's top edge toward T1, but not T1 to T3 with T3 turned round (K3). **Fails hand-held over a hard floor**, so profile E was added. Left: E hand-held, 2 m, T2 |
 | M3 Link and session | Not started | Gate 2 |
 | M4 Falling blocks, solo | Built 2026-12-23; tested only in Node and headless Firefox | Tuning on real phones |
 | M5 Versus | Rules and bots built 2026-12-23; not connected to sound | M3, M4 |
@@ -268,6 +268,19 @@ distance, place, the site version shown on the page, and each report code, plus 
 ## Worklog
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
+
+### 2026-12-25: profile E and an echo-aware receiver
+- **Receiver:** a tone still ringing from the symbol before now counts as expected echo. In simulated rooms fitted to the
+  field tests (*table*, *tile* in `tools/channel.mjs`) R's loss falls from 28% to about 6%, and from 93% to about 48% with the phone moving.
+- **Profile E:** one tone at a time, 32 tones in two alternating sets, 10.7 ms symbols, W's band. Loss in the same rooms is 0–1%, and
+  4% in the harshest. It needs no more level than R. Price: 373 ms slots, so by section 6.4's method about 0.8 s mean latency
+  with 2 players and 1.2 s with 4.
+- Two to eight tones at once gave 210–280 ms slots with as little echo loss, but needed up to 12 dB more level and may make
+  audible difference tones. Kept in reserve if E is too slow.
+- An existing test caught the first receiver failing W on one strong reflection; the `UNEXPLAINED` floor cures that. R now loses about a
+  third of frames, instead of none, when a reflection 9 ms late is stronger than the direct sound. E loses none.
+- `LINK` codes are now `3C…`: the receiver changed, so results do not compare with `3B…`. Both devices need the same site version.
+- **None of this has been tried on real devices.** Next: `LINK` with E and R, hand-held over the hard floor.
 
 ### 2026-12-25: first field tests between devices
 - T3 passes Gate 1. T1 and T3 link both ways at 0.3 m, and at 1 m flat on a table with T3's top edge toward T1.

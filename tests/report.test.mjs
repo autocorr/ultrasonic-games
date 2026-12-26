@@ -27,7 +27,7 @@ const SAMPLES = {
 const GOLDEN = {
   ENV: "1A23-4CFT-1114-21",
   LOOP: "2A06-FEDC-B975-Z92N-0GP",
-  LINK: "3BS1-4183-HE33-P0",
+  LINK: "3CS1-4183-HE33-84",
   NET: "4A00-3Z02-ZZZ2-8E10-FF",
 };
 
@@ -39,7 +39,7 @@ test("golden codes encode and decode", () => {
     assert.equal(encodeReport(name, values), GOLDEN[name]);
     const report = decodeReport(GOLDEN[name]);
     assert.equal(report.test, name);
-    assert.equal(report.version, name === "LINK" ? "B" : "A");
+    assert.equal(report.version, name === "LINK" ? "C" : "A");
     assert.deepEqual(report.values, values);
   }
 });
@@ -192,9 +192,15 @@ test("LINK codes of the first format still decode, with SNRs that start at 0 dB"
   assert.equal(version, "A");
   assert.deepEqual(values, rest);
   assert.ok(!fields.some((f) => f.key === "startMissed"));
-  assert.equal(encodeReport("LINK", { profile: "N", snrMedianDb: -3 }).slice(0, 2), "3B");
+  assert.equal(encodeReport("LINK", { profile: "N", snrMedianDb: -3 }).slice(0, 2), "3C");
   assert.equal(decodeReport(encodeReport("LINK", { snrMedianDb: -3 })).values.snrMedianDb, -4);
   assert.equal(decodeReport(encodeReport("LINK", { snrMedianDb: -20 })).fields.find((f) => f.key === "snrMedianDb").bound, "atMost");
+});
+
+test("LINK codes of the second format still decode", () => {
+  const { version, values } = decodeReport("3B10-6005-8720-AW");
+  assert.equal(version, "B");
+  assert.deepEqual([values.profile, values.levelDb, values.lost, values.snrMedianDb], ["R", -18, 0, 6]);
 });
 
 test("LINK carries the audio paths of both devices", () => {
@@ -217,7 +223,7 @@ test("two-character and enumerated fields at their limits", () => {
     assert.equal(read("ENV", { contextRate }).contextRate, contextRate);
   }
   assert.equal(read("ENV", { contextRate: 22050 }).contextRate, "other");
-  for (const profile of ["N", "R", "W"]) {
+  for (const profile of ["N", "R", "W", "E"]) {
     for (const testBand of [false, true]) {
       const got = read("NET", { profile, testBand });
       assert.deepEqual([got.profile, got.testBand], [profile, testBand]);

@@ -3,9 +3,9 @@
 
 /** Crockford base 32: index is the 5-bit value. */
 export const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-/** Format version of new codes. LINK changed once; its older codes still decode. */
+/** Format version of new codes. LINK has changed twice; its older codes still decode. */
 const VERSION = "A";
-const LINK_VERSION = "B";
+const LINK_VERSION = "C";
 /** Value of `Z`: not measured (all five bits set in a feature mask). */
 const UNMEASURED = 31;
 /** Two-character form of `ZZ`, used for "not measured" in two-character integers. */
@@ -36,7 +36,7 @@ const oneOf = (key, label, names, unit = "") => ({ kind: "enum", key, label, nam
 const mask = (bits) => ({ kind: "mask", bits: bits.map(([key, label]) => ({ key, label })) });
 
 const RATES = ["other", 48000, 44100, 16000, 24000, 96000];
-const PROFILE = { kind: "profile", names: ["N", "R", "W"] };
+const PROFILE = { kind: "profile", names: ["N", "R", "W", "E"] };
 /** LINK adds 16 if quieter levels were not measured, so that a lower one might pass too. */
 const LINK_PROFILE = { ...PROFILE, late: true };
 const PATH = int("path", "Audio path", 0, 3);
@@ -108,7 +108,8 @@ const SCHEMA = {
 };
 /** Older formats that can still be read. */
 const OLD_FIELDS = {
-  LINK: { A: SCHEMA.LINK.fields.map((f) => (f.late ? PROFILE : f.base ? { ...f, base: 0 } : f)) },
+  // C has the fields of B, but the receiver copes with echo better, so results do not compare.
+  LINK: { B: SCHEMA.LINK.fields, A: SCHEMA.LINK.fields.map((f) => (f.late ? PROFILE : f.base ? { ...f, base: 0 } : f)) },
 };
 const widthOf = (f) => (f.kind === "wide" ? 2 : 1);
 const keysOf = (f) => (f.kind === "mask" ? f.bits.map((b) => b.key)

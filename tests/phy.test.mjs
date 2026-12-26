@@ -8,19 +8,20 @@ import { ChirpFinder, demodulate, measure, modulate, receive as receiveFrame } f
 import { PROFILES, TEST_BAND_PROFILES, toneHz } from '../site/src/phy/profiles.js';
 import { ROOMS, addNoise, makeRandom, throughRoom } from '../tools/channel.mjs';
 
-const [N, R, W] = PROFILES;
+const [N, R, W, E] = PROFILES;
 const ALL = [...PROFILES, ...TEST_BAND_PROFILES];
 const label = (p) => p.name + (p.testBand ? ' test band' : '');
 const randomFrame = (random) => Uint8Array.from({ length: 7 }, () => 256 * random());
 
 test('profiles match the table in the architecture', () => {
-  const table = PROFILES.map((p) => [p.name, p.low, p.high, p.tones, p.spacing, p.symbolLength, p.symbols, p.bits, p.slotLength]);
+  const table = PROFILES.map((p) => [p.name, p.low, p.high, p.tones, p.sets, p.spacing, p.symbolLength, p.symbols, p.bits, p.slotLength]);
   assert.deepEqual(table, [
-    ['N', 17500, 19500, 8, 250, 192, 42, 126, 10112],
-    ['R', 17500, 19500, 16, 125, 384, 31, 124, 13952],
-    ['W', 16500, 19500, 16, 187.5, 256, 31, 124, 9984],
+    ['N', 17500, 19500, 8, 1, 250, 192, 42, 126, 10112],
+    ['R', 17500, 19500, 16, 1, 125, 384, 31, 124, 13952],
+    ['W', 16500, 19500, 16, 1, 187.5, 256, 31, 124, 9984],
+    ['E', 16500, 19500, 32, 2, 93.75, 512, 31, 124, 17920],
   ]);
-  assert.deepEqual(TEST_BAND_PROFILES.map((p) => [p.low, p.high]), [[6000, 8000], [6000, 8000], [6000, 9000]]);
+  assert.deepEqual(TEST_BAND_PROFILES.map((p) => [p.low, p.high]), [[6000, 8000], [6000, 8000], [6000, 9000], [6000, 9000]]);
   assert.equal(toneHz(N, 0), 17625);
   assert.equal(toneHz(N, 7), 19375);
 });
@@ -52,11 +53,12 @@ test('fixed vector: a DIAG frame and its tones', () => {
   const frame = packFrame({ type: 7, sender: 0, cycle: 1, body: 0x12345678 }, OPEN_SESSION);
   assert.equal(Buffer.from(frame).toString('hex'), 'e112345678' + VECTOR.crc);
   for (const p of PROFILES) {
-    assert.equal(Array.from(encodeTones(frame, p), (t) => t.toString(16)).join(''), VECTOR[p.name], p.name);
+    assert.equal(Array.from(encodeTones(frame, p), (t) => t.toString(32)).join(''), VECTOR[p.name], p.name);
   }
 });
 // Produced by a separate implementation in Python, which shares no code with this one.
-const VECTOR = { crc: '347d', N: '604305673422646475423265676220776054762301', R: 'c66718e845427c7bef84137c2539dff', W: 'c66718e845427c7bef84137c2539dff' };
+const VECTOR = { crc: '347d', N: '604305673422646475423265676220776054762301', R: 'c66718e845427c7bef84137c2539dff', W: 'c66718e845427c7bef84137c2539dff',
+  E: 'odcf2hsh8b85epensvg927ep4b6jqvu' };
 
 test('interleaving uses every position once, and decoding undoes encoding', () => {
   const random = makeRandom(1);
@@ -152,6 +154,39 @@ test('one reflection stronger than the direct sound does no harm', () => {
     }
     assert.ok(lost <= 1, `${p.name}: ${lost} of 20 lost`);
   }
+});
+
+test('profile E takes turns with two sets of tones', () => {
+  const random = makeRandom(12);
+  for (let i = 0; i < 20; i++) encodeTones(randomFrame(random), E).forEach((tone, s) => assert.equal(tone % 2, s % 2));
+});
+
+test('profile E gets through echo that defeats the others, as when hand-held over a hard floor', () => {
+  const random = makeRandom(13);
+  const lost = (p, room, speed) => {
+    const finder = new ChirpFinder(p, 961);
+    let count = 0;
+    for (let i = 0; i < 40; i++) {
+      const frame = randomFrame(random);
+      const sent = new Float32Array(2 * p.slotLength + 2000);
+      sent.set(modulate(randomFrame(random), p));
+      sent.set(modulate(frame, p), p.slotLength);
+      const heard = addNoise(throughRoom(sent, ROOMS[room], random, { speed }), 14, random);
+      const from = p.slotLength - 480;
+      const { at, strongest } = finder.find(heard.subarray(from, from + finder.span));
+      if (!receiveFrame(heard, { at: from + at, strongest: from + strongest }, p, (f) => f.every((b, k) => b === frame[k])).accepted) count++;
+    }
+    return count;
+  };
+  assert.ok(lost(N, 'tile', 0) > 20);
+  assert.ok(lost(E, 'tile', 0) <= 2);
+  assert.ok(lost(E, 'tile', 0.3) <= 2);
+  assert.ok(lost(E, 'table', 0.3) <= 2);
+  assert.ok(lost(R, 'table', 0) <= 12, 'without allowing for echo that lingers, R loses about 28% here');
+});
+
+test('digital silence gives a frame of nonsense, not NaN', () => {
+  for (const p of PROFILES) assert.ok(demodulate(new Float32Array(p.slotLength), 0, p).soft.every(Number.isFinite));
 });
 
 test('a steady tone beside the band hardly changes the SNR', () => {

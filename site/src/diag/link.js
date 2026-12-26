@@ -43,16 +43,16 @@ export function makePlan({ profileIds, testBand = false, senderPath = 0 }) {
       offset += length;
     }
   }
-  const mask = chosen.reduce((m, p) => m | (1 << p.id), 0) | (testBand ? 8 : 0) | (senderPath << 4);
+  const mask = chosen.reduce((m, p) => m | (1 << p.id), 0) | (testBand ? 16 : 0) | (senderPath << 5);
   return { mask, senderPath, testBand, blocks, length: offset };
 }
 
-const patternOf = (sequence, mask) => Math.imul((sequence << 6) | mask, 0x9e3779b1) >>> 18;
+const patternOf = (sequence, mask) => Math.imul((sequence << 7) | mask, 0x9e3779b1) >>> 19;
 
 /** The 7 bytes of frame `n` of a block. */
 export function linkFrame({ mask }, { levelDb }, n) {
   const sequence = (-levelDb / 3) * FRAMES_PER_BLOCK + n;
-  const body = ((sequence << 20) | (mask << 14) | patternOf(sequence, mask)) >>> 0;
+  const body = ((sequence << 20) | (mask << 13) | patternOf(sequence, mask)) >>> 0;
   return packFrame({ type: FRAME_TYPE.DIAG, sender: 0, cycle: n & 3, body }, OPEN_SESSION);
 }
 
@@ -61,11 +61,11 @@ export function readLinkFrame(bytes, profile) {
   const fields = unpackFrame(bytes, OPEN_SESSION);
   if (!fields || fields.type !== FRAME_TYPE.DIAG || fields.sender !== 0) return null;
   const sequence = fields.body >>> 20;
-  const mask = (fields.body >>> 14) & 63;
+  const mask = (fields.body >>> 13) & 127;
   const n = sequence % FRAMES_PER_BLOCK;
   const levelDb = -3 * Math.floor(sequence / FRAMES_PER_BLOCK) || 0;
-  if ((fields.body & 0x3fff) !== patternOf(sequence, mask) || fields.cycle !== (n & 3)) return null;
-  if (!SEARCH_LEVELS.includes(levelDb) || !(mask & (1 << profile.id)) || Boolean(mask & 8) !== profile.testBand) return null;
+  if ((fields.body & 0x1fff) !== patternOf(sequence, mask) || fields.cycle !== (n & 3)) return null;
+  if (!SEARCH_LEVELS.includes(levelDb) || !(mask & (1 << profile.id)) || Boolean(mask & 16) !== profile.testBand) return null;
   return { n, levelDb, mask };
 }
 
@@ -81,7 +81,7 @@ export function renderBlock(plan, block) {
 
 const LONGEST_SLOT = Math.max(...PROFILES.map((p) => p.slotLength));
 /** Enough to go back over the block before the one in which a frame was first read. */
-const BUFFER = 45 * SAMPLE_RATE;
+const BUFFER = 60 * SAMPLE_RATE;
 const REACH = BUFFER - 2 * SAMPLE_RATE; // leaves time to read it before it is overwritten
 const SCAN = 6145; // starting positions per search; fills an 8192-point FFT
 const SCAN_SPAN = SCAN + LONGEST_SLOT + CHIRP_LENGTH; // any frame starting in the searched stretch is complete
@@ -139,6 +139,7 @@ export class LinkListener {
   #failures = 0; // in a row
   #lostAt = 0; // sample counter where the first of them was expected
   #empty = 0;
+  #heardAt = 0; // sample counter of the frame that gave the schedule: the sender was there then
   #unmeasured = new Set(); // indices of blocks that were not heard in full
   #passed = new Set(); // profile ids
   #failed = new Map(); // profile id -> { result, index } of its 0 dB block
@@ -156,7 +157,7 @@ export class LinkListener {
     this.done = false;
     /** How many clear preambles were heard before anything decoded. */
     this.strayPreambles = 0;
-    this.#scanners = [PROFILES, TEST_BAND_PROFILES].flatMap((set) => [[set[0], set[1]], [set[2]]])
+    this.#scanners = [PROFILES, TEST_BAND_PROFILES].flatMap((set) => [[set[0], set[1]], [set[2], set[3]]])
       .map((profiles) => ({ profiles, finder: new ChirpFinder(profiles[0], SCAN) }));
   }
 
@@ -214,10 +215,11 @@ export class LinkListener {
   /** Takes in a frame found by searching. Returns whether it changed the schedule. */
   #sighted({ n, levelDb, mask }, profile, arrival) {
     const plan = this.#plan?.mask === mask ? this.#plan
-      : makePlan({ profileIds: [0, 1, 2].filter((id) => mask & (1 << id)), testBand: profile.testBand, senderPath: mask >> 4 });
+      : makePlan({ profileIds: PROFILES.map((p) => p.id).filter((id) => mask & (1 << id)), testBand: profile.testBand, senderPath: mask >> 5 });
     const block = plan.blocks.find((b) => b.profile === profile && b.levelDb === levelDb);
     const origin = arrival - block.offset - n * profile.slotLength;
     if (!this.#plan) {
+      this.#heardAt = arrival;
       this.#follow(plan, origin);
       return true;
     }
@@ -234,6 +236,7 @@ export class LinkListener {
     } else {
       // Older audio does not fit the new schedule.
       this.#begin = this.#lostAt;
+      this.#heardAt = arrival;
       this.#follow(plan, origin);
     }
     return true;
@@ -347,7 +350,7 @@ export class LinkListener {
     return { good: accepted, rho: found.rho, at: base + at, signal: signal.subarray(at), received };
   }
 
-  #endBlock({ profile, levelDb, index }, silentNoise) {
+  #endBlock({ profile, levelDb, index, offset, length }, silentNoise) {
     const frames = this.#frames;
     this.#frames = [];
     this.#block++;
@@ -370,7 +373,8 @@ export class LinkListener {
     }
     if (present(frames.slice(-TAIL))) this.#seen = index;
     else if (good.length) this.#seen = index - 1;
-    this.#empty = good.length || present(frames) ? 0 : this.#empty + 1;
+    const before = this.#origin + offset + length <= this.#heardAt; // going back over it: the sender came later
+    this.#empty = good.length || present(frames) || before ? 0 : this.#empty + 1;
     if (this.#empty >= EMPTY_BLOCKS) this.#finish();
     else this.#skipPassed();
   }
@@ -379,7 +383,7 @@ export class LinkListener {
 // ---- In words --------------------------------------------------------------------------
 
 /** Lowest SNR that should be enough, by profile (section 4.1, provisional). */
-export const TARGET_SNR_DB = Object.freeze({ N: 14, R: 8, W: 6 });
+export const TARGET_SNR_DB = Object.freeze({ N: 14, R: 8, W: 6, E: 6 });
 
 /** Events that a profile's final result justifies. */
 export function linkEvents({ profile, passed, snrMedianDb, lost }) {

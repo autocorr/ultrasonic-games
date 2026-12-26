@@ -138,6 +138,7 @@ read nor set the media volume, so the app asks for a moderate setting (about hal
 | N | 14 dB |
 | R | 8 dB |
 | W | 6 dB (the same signal as 8 dB in 2 kHz: its band is wider) |
+| E | 6 dB |
 
 - **Before anyone has reported:** `BEACON`, `JOIN` and `GRANT` cycle through −18, −12, −6 and 0 dB, so
   distant phones are reached without staying loud.
@@ -165,8 +166,11 @@ A frame is a preamble, then data symbols, then a silent guard. All lengths are s
 | **N** narrow, default † | 17.5–19.5 | 8 | 250 Hz | 192 | 42 | 10 112 | 210.7 |
 | **R** robust | 17.5–19.5 | 16 | 125 Hz | 384 | 31 | 13 952 | 290.7 |
 | **W** wide | 16.5–19.5 | 16 | 187.5 Hz | 256 | 31 | 9 984 | 208.0 |
+| **E** echo † | 16.5–19.5 | 2 sets of 16 | 93.75 Hz | 512 | 31 | 17 920 | 373.3 |
 
 - Tone `k` is at `bandLow + (k + 0.5) × spacing`.
+- E's symbols take turns with two sets of tones, even `k` for even symbols and odd `k` for odd ones, so that the
+  echo of one symbol is not taken for the next.
 - The preamble is 1024 samples: a constant-amplitude linear chirp rising across the profile's band.
 - The guard is 1024 samples (21.3 ms). It absorbs reverberation, propagation and timing error.
 - The preamble and each symbol have 32-sample raised-cosine ramps at both ends, so that they do not click.
@@ -183,11 +187,12 @@ Applied in this order; every field is sent most significant bit first.
    the most significant position, 171 output first). Six zero tail bits give 124 coded bits.
 3. **Padding:** zeros up to a whole number of symbols, for `n` bits in total (N: 126; R and W: 124).
 4. **Interleaving:** coded bit `i` goes to position `(37 × i) mod n`.
-5. **Mapping:** each group of 3 bits (N) or 4 bits (R, W) is the tone index in natural binary.
+5. **Mapping:** each group of 3 bits (N) or 4 bits (R, W, E) is the tone index in natural binary. In E, choice `c` in
+   symbol `s` is tone `2c + (s mod 2)`.
 
 The receiver finds the chirp by matched filter. It receives from the strongest arrival, and if that fails the CRC, from
-the first arrival at least half as strong. It measures energy at each tone, and runs a
-soft-decision Viterbi decoder. A frame is accepted only if its CRC passes.
+the first arrival at least half as strong. It measures energy at each tone, allows for the noise and for echo lingering from
+the symbol before, and runs a soft-decision Viterbi decoder. A frame is accepted only if its CRC passes.
 
 ### 5.3 Measurements
 
@@ -246,7 +251,7 @@ not allowed.
 | 4 | `START` | match number 8, countdown 4, roster mask 6, game ID 4, options 8, reserved 2 |
 | 5 | `GAME` | phase 2, heard mask 6, game state 24 |
 | 6 | `LEAVE` | reason 4, reserved 28 |
-| 7 | `DIAG` | sequence 12, heard mask 6 (in `LINK`: run description, section 9.3), test pattern 14 |
+| 7 | `DIAG` | sequence 12, heard mask 6, test pattern 14 (in `LINK`: 7 and 13) |
 
 - Mask bit `i` (least significant is 0) means player `i`. A heard mask lists players decoded in the last cycle.
 - `GRANT` result: 0 accepted, 1 full, 2 version mismatch, 3 match in progress.
@@ -545,7 +550,7 @@ It also shows a live spectrum, a slot timeline and an event log, and can export 
 A report looks like `2A05-HGFE-…`. It contains, in order:
 
 1. Test number (1 character).
-2. Report format version of that test (1 character): `B` for `LINK`, `A` for the others. `LINK` format `A` had no
+2. Report format version of that test (1 character): `C` for `LINK`, `A` for the others. `LINK` format `A` had no
    mark for quieter levels, and its SNRs started at 0 dB.
 3. Fields, each exactly one character unless stated.
 4. Check (2 characters): CRC-10, polynomial 0x233, initial value 0, over all earlier 5-bit values.
@@ -570,7 +575,7 @@ character first, limited to 0–1022, and `ZZ` means not measured. Feature field
 | Features A (bits 0–4) | HTTPS, microphone API, worklet, offline cache active, audio session API |
 | Features B (bits 0–4) | `setSinkId`, wake lock, installed app, echo cancellation reported off, noise suppression reported off |
 | Rates | 0 other, 1 = 48 000, 2 = 44 100, 3 = 16 000, 4 = 24 000, 5 = 96 000 |
-| Profile | 0 N, 1 R, 2 W; add 8 for test band T |
+| Profile | 0 N, 1 R, 2 W, 3 E; add 8 for test band T |
 
 ### 9.2 Event codes
 
@@ -602,13 +607,13 @@ Codes are stable: a retired code is never reused. The log shows a count, such as
 
 One phone sends and one listens. The listener is told nothing: every frame says where in the run it belongs.
 
-- A run has one **block** for each level and chosen profile: all profiles at −24 dB in the order N, R, W, then all
+- A run has one **block** for each level and chosen profile: all profiles at −24 dB in the order N, R, W, E, then all
   at −18 dB, and so on. A block is 64 frames in consecutive slots, then 0.5 s of silence.
 - `DIAG` fields, with sender 0 and cycle `n mod 4` for frame `n` of a block:
   - *sequence*: `64 × s + n`, where the transmit level is `−3 × s` dB
-  - *run description*: bits 0–2 are the profiles in the run (N, R, W), bit 3 is test band T, and bits 4–5 are the
+  - *run description*: 7 bits: 0–3 are the profiles in the run (N, R, W, E), 4 is test band T, and 5–6 are the
     sender's audio path
-  - *test pattern*: the top 14 bits of the low 32 bits of `(64 × sequence + run description) × 0x9E3779B1`
+  - *test pattern*: the top 13 bits of the low 32 bits of `(128 × sequence + run description) × 0x9E3779B1`
 - The listener searches for every profile in both bands. The first frame it decodes gives the schedule, and
   every good frame corrects the timing. It then goes back to the start of that block, so earlier losses count.
 - A block counts only if it was heard from its start. A profile whose quieter blocks were not all heard is marked.

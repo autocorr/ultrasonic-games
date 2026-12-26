@@ -11,6 +11,9 @@ export const ROOMS = {
   none: { directDb: 99, t60: 0.2 },
   near: { directDb: 6, t60: 0.2 },
   room: { directDb: 0, t60: 0.25 },
+  /** Fitted to field tests of 2026-12-25: a table with one device facing away, and hand-held over tile. */
+  table: { directDb: -3, t60: 0.25 },
+  tile: { directDb: -5, t60: 0.12 },
   hard: { directDb: -5, t60: 0.35 },
   /** One reflection stronger than the direct sound, as when a phone faces away from the other. */
   bounce: { directDb: 6, t60: 0.2, bounceDb: 5, bounceMs: 5 },

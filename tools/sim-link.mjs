@@ -51,8 +51,8 @@ if (!isMainThread) {
   parentPort.on("message", (job) => parentPort.postMessage({ job, totals: simulate(job) }));
 } else if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const trials = Number(process.argv[2] ?? 100);
-  const rooms = (process.argv[3] ?? "near,room,hard,bounce").split(",");
-  const names = (process.argv[4] ?? "N,R,W").split(",");
+  const rooms = (process.argv[3] ?? "near,room,table,tile,hard,bounce").split(",");
+  const names = (process.argv[4] ?? "N,R,W,E").split(",");
   const CHUNK = 25;
   const jobs = [];
   for (const name of names) {

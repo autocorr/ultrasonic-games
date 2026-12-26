@@ -164,20 +164,41 @@ function correlate(signal, at, profile) {
   return { energy, halves };
 }
 
-/** One confidence per transmitted bit: positive means 0. */
-function softBits(energy, { tones, symbols, bitsPerSymbol, bits }) {
+// Echo of a tone is still there while the next symbol plays. This share of what a tone's cell held one symbol ago
+// is expected to linger. In simulated rooms any value from 0.15 to 0.35 does about equally well.
+const LINGER = 0.25;
+// A cell never counts as quieter than this share of a tone. Without it, a receiver that follows a strong reflection takes
+// the next symbol, which reaches it early by the direct way, for the present one. More of it costs the gain from LINGER.
+const UNEXPLAINED = 0.02;
+const LEAST_ENERGY = 1e-12; // far below any real noise: only keeps digital silence from dividing by zero
+const MAX_CONFIDENCE = 12; // so that a few cells that echo or a click has spoilt cannot outvote the rest
+
+/** log(exp(a) + exp(b)) */
+const logAdd = (a, b) => Math.max(a, b) + Math.log1p(Math.exp(-Math.abs(a - b)));
+
+/**
+ * One confidence per transmitted bit: positive means 0. Each is a log-likelihood ratio, taking a cell's energy as
+ * exponentially distributed (many echoes add up to that) about the noise, what lingers there, and the tone if sent.
+ */
+function softBits(energy, { tones, sets, symbols, bitsPerSymbol, bits }) {
+  // A fifth of exponentially distributed values are below 0.223 of their mean, and most cells hold no tone.
+  const noise = [...energy].sort((a, b) => a - b)[Math.floor(energy.length / 5)] / 0.223 + LEAST_ENERGY;
+  const tone = energy.reduce((a, b) => a + b, 0) / symbols;
   const soft = new Float64Array(bits);
   for (let s = 0; s < symbols; s++) {
-    for (let j = 0; j < bitsPerSymbol; j++) {
-      const mask = 1 << (bitsPerSymbol - 1 - j);
-      let zero = 0;
-      let one = 0;
-      for (let k = 0; k < tones; k++) {
-        const e = energy[s * tones + k];
-        if (k & mask) one = Math.max(one, e);
-        else zero = Math.max(zero, e);
+    const zero = new Float64Array(bitsPerSymbol).fill(-Infinity);
+    const one = new Float64Array(bitsPerSymbol).fill(-Infinity);
+    for (let choice = 0; choice < tones / sets; choice++) {
+      const cell = s * tones + choice * sets + (s % sets);
+      const without = noise + UNEXPLAINED * tone + (s ? LINGER * energy[cell - tones] : 0);
+      const likelihood = energy[cell] * (1 / without - 1 / (tone + without)) - Math.log(tone / without + 1);
+      for (let j = 0; j < bitsPerSymbol; j++) {
+        const side = choice & (1 << (bitsPerSymbol - 1 - j)) ? one : zero;
+        side[j] = side[j] === -Infinity ? likelihood : logAdd(side[j], likelihood);
       }
-      soft[s * bitsPerSymbol + j] = Math.sqrt(zero) - Math.sqrt(one);
+    }
+    for (let j = 0; j < bitsPerSymbol; j++) {
+      soft[s * bitsPerSymbol + j] = Math.max(-MAX_CONFIDENCE, Math.min(MAX_CONFIDENCE, zero[j] - one[j]));
     }
   }
   return soft;
