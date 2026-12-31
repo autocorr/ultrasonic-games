@@ -43,6 +43,7 @@ function makeAudio() {
  *
  * A match with `due` (see session/live.js) follows the match clock: it cannot be paused, the session decides its
  * result, and there is no next match here. Its `describe` may also name the buttons and hold the main one back.
+ * `details` (ui/connection.js) shows the links of a match over sound.
  * @param {{game: object, match: {state: object, tick: (input: object) => void, result?: () => {place: number}, due?: () => number},
  *   stage: HTMLElement, sound: () => boolean, again?: () => object,
  *   describe: (match: object) => {title: string, lines: string[], main?: string, quit?: string, wait?: boolean},
@@ -50,7 +51,7 @@ function makeAudio() {
  * @returns {Promise<"again"|"lobby"|"leave">} resolves when the person goes on or back: from a match over sound, "again"
  *   asks for the next one and "lobby" only goes back
  */
-export function play({ game, match, stage, sound, again, describe, aimKey }) {
+export function play({ game, match, stage, sound, again, describe, aimKey, details = null }) {
   const canvas = stage.querySelector("canvas");
   const pauseButton = stage.querySelector("[data-pause]");
   const overlay = stage.querySelector("[data-overlay]");
@@ -62,6 +63,7 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
   const digit = stage.querySelector("[data-count]");
   const count = digit.parentElement;
   const hint = stage.querySelector("[data-hint]");
+  const more = stage.querySelector("[data-connection]");
   const ctx = canvas.getContext("2d", { alpha: false });
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const scheme = matchMedia("(prefers-color-scheme: dark)");
@@ -102,7 +104,7 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
 
   function resize() {
     const width = stage.clientWidth;
-    const height = stage.clientHeight;
+    const height = canvas.clientHeight; // the thin plot may take some of the stage
     const dpr = Math.min(3, window.devicePixelRatio || 1);
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
@@ -110,6 +112,7 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     controls.resize(layout, width);
     view = { ctx, layout, width, height, colors: readColors(), still: motion.matches };
     draw();
+    if (live) details?.drawStrip();
   }
   const draw = () => game.render(match.state, view);
 
@@ -121,7 +124,7 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     quit.textContent = quitLabel;
     overlay.hidden = false;
     pauseButton.hidden = true;
-    focus.focus({ preventScroll: true });
+    if (!details?.isOpen()) focus.focus({ preventScroll: true });
   }
   function hideOverlay() {
     overlay.hidden = true;
@@ -269,6 +272,8 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
       cancelAnimationFrame(frame);
       for (const remove of listeners) remove();
       watcher.disconnect();
+      details?.close();
+      stage.classList.remove("with-strip");
       audio?.context.suspend().catch(() => {});
       awake.then((lock) => lock.release());
       stage.hidden = true;
@@ -289,6 +294,7 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     };
     listen(window, "popstate", (e) => {
       depth = e.state?.depth ?? 0;
+      if (details?.isOpen()) return details.close();
       if ((mode === "playing" || mode === "counting") && !asking) pause();
       else leave(live && mode === "over" ? "lobby" : "leave");
     });
@@ -320,6 +326,15 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     listen(quit, "click", () => settled() && leave("leave"));
     listen(main, "click", goOn);
     listen(pauseButton, "click", pause);
+    listen(more, "click", () => {
+      if (!settled()) return;
+      wake();
+      holdBack();
+      details.open(() => {
+        stage.classList.toggle("with-strip", details.strip);
+        if (!overlay.hidden) panel.focus({ preventScroll: true });
+      });
+    });
     listen(document, "visibilitychange", () => {
       if (document.visibilityState !== "hidden") return;
       if (live) controls.release();
@@ -352,7 +367,7 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     for (const type of ["touchstart", "touchmove", "contextmenu", "dblclick"]) listen(canvas, type, (e) => e.preventDefault(), { passive: false });
 
     listen(window, "keydown", (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || details?.isOpen()) return;
       if (e.code === "Escape" || e.code === "KeyP") {
         if (mode === "paused" || asking) goOn();
         else pause();
@@ -372,10 +387,13 @@ export function play({ game, match, stage, sound, again, describe, aimKey }) {
     pauseButton.setAttribute("aria-label", live ? "Leave the match" : "Pause");
     hint.textContent = game.hint?.[hintKind] ?? "";
     hint.hidden = !game.hint;
+    more.hidden = !details;
+    stage.classList.toggle("with-strip", Boolean(details?.strip));
     stage.hidden = false;
     document.documentElement.classList.add("in-game");
     const watcher = new ResizeObserver(resize);
     watcher.observe(stage);
+    watcher.observe(canvas);
     listen(scheme, "change", resize);
     listen(motion, "change", resize);
     resize();

@@ -10,6 +10,7 @@ import { collectEnv } from './env.js';
 import { EVENT_CODES, EventLog } from './events.js';
 import { ALL_LEVELS, formatLevel } from './levels.js';
 import { TestRunner } from './run-tests.js';
+import { matchLines, storedMatches } from './match-log.js';
 import { createSlotView } from './slot-view.js';
 import { createSpectrumView } from './spectrum-view.js';
 import { encodeWav } from './wav.js';
@@ -26,6 +27,7 @@ function el(tag, className, ...children) {
 const paths = supportedPaths();
 const pathName = (id) => AUDIO_PATHS.find((p) => p.id === id).name;
 const codes = []; // lines for the list of all codes
+const matches = storedMatches(); // played on the game page
 let version = null;
 
 // ---- Event log ----------------------------------------------------------------
@@ -49,7 +51,7 @@ function showEvents() {
 
 function showCodes() {
   const events = log.summary();
-  const lines = codes.map(([name, code]) => `${name.padEnd(6)} ${code}`);
+  const lines = [...codes.map(([name, code]) => `${name.padEnd(6)} ${code}`), ...matchLines(matches)];
   if (events) lines.push(`Events ${events}`);
   $('codes-panel').hidden = lines.length === 0;
   if (version) lines.push(`Site   ${version}`);

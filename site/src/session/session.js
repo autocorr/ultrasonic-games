@@ -695,7 +695,7 @@ export class Session {
     Object.assign(match.standings[sender], { met: true, silent: false });
     match.setStanding(sender, phase, bits);
     match.judge(slot);
-    this.#emit({ type: 'heard', sender, phase, bits, at: arrival });
+    this.#emit({ type: 'heard', sender, phase, bits, at: arrival, heardUs: mine });
   }
 
   #onLeave(sender, slot) {

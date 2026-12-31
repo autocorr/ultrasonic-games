@@ -27,9 +27,12 @@
       position: fixed; background: var(--bg); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
       inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     }
-    #stage canvas { display: block; width: 100%; height: 100%; max-width: none; touch-action: none; }
+    #stage > canvas[role=img] { display: block; width: 100%; height: 100%; max-width: none; touch-action: none; }
     #pause { position: absolute; left: 8px; top: 4px; width: 48px; height: 48px; padding: 0; }
     #pause svg { width: 20px; height: 20px; }
+    #strip { position: absolute; left: 8px; right: 8px; bottom: 3px; width: calc(100% - 16px); height: 16px; pointer-events: none; display: none; }
+    #stage.with-strip #strip { display: block; }
+    #stage.with-strip > canvas[role=img] { height: calc(100% - 22px); }
     #count { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 5rem; font-weight: 700; pointer-events: none; }
     #count { flex-direction: column; gap: var(--space); }
     #count > p { background: var(--bg); border: 2px solid var(--ink); border-radius: var(--radius); margin: 0 var(--space); padding: 0.25rem 0.75rem; font-size: 1.1rem; font-weight: 600; text-align: center; }
@@ -58,6 +61,24 @@
     .bars i { width: 0.5rem; height: 0.9rem; border: 2px solid var(--ink); }
     .bars i.on { background: var(--ink); }
     .advice { font-size: 0.9rem; }
+    button.quiet { width: 100%; gap: 0.6rem; border-color: transparent; }
+    button.quiet .label { text-decoration: underline; text-underline-offset: 3px; }
+    button.quiet .bars { margin: 0; }
+
+    #connection { position: fixed; inset: 0; z-index: 2; overflow-y: auto; overscroll-behavior: contain; background: var(--bg); }
+    #connection .page { padding-top: max(var(--space), env(safe-area-inset-top)); }
+    #connection .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: calc(var(--space) / 2); }
+    #connection .top h2, #connection p { margin-bottom: 0; }
+    #connection h3 { margin-top: var(--space); }
+    #connection table { margin-bottom: calc(var(--space) / 2); }
+    #connection .high { font-weight: 700; color: var(--accent-3); }
+    #connection-plot { display: block; width: 100%; height: 16px; }
+    #connection-key { display: flex; flex-wrap: wrap; gap: 0.1rem 0.9rem; margin-top: 0.4rem; font-size: 0.85rem; }
+    #connection-key span { display: inline-flex; align-items: center; gap: 0.35rem; }
+    #connection-key canvas { width: 12px; height: 12px; }
+    #connection-codes { border: 2px dashed var(--line); border-radius: var(--radius); padding: 0.5rem 0.6rem; font-size: 0.8rem; line-height: 1.6; white-space: pre-wrap; user-select: text; -webkit-user-select: text; margin-bottom: calc(var(--space) / 2); }
+    #connection-copy { width: 100%; }
+    #connection-events p { margin-top: calc(var(--space) / 2); }
   </style>
 </head>
 <body>
@@ -219,6 +240,7 @@
       <li>The high-pitched sounds may bother pets and children.</li>
       <li id="friends-autolock" hidden>This phone may turn its screen off by itself, which stops the sound. Set Auto-Lock to Never while you play.</li>
     </ul>
+    <button id="friends-connection" class="quiet" data-connection hidden><span class="label">Connection</span></button>
     <button id="friends-leave" class="wide">Leave</button>
   </main>
 
@@ -234,7 +256,30 @@
         <div data-lines></div>
         <button class="btn-primary" data-main></button>
         <button data-quit>Back to menu</button>
+        <button class="quiet" data-connection hidden><span class="label">Connection</span></button>
       </div>
+    </div>
+    <canvas id="strip" aria-hidden="true"></canvas>
+  </div>
+
+  <div id="connection" role="dialog" aria-modal="true" aria-labelledby="connection-title" hidden>
+    <div class="page">
+      <div class="top"><h2 id="connection-title">Connection</h2><button id="connection-close">Close</button></div>
+      <table id="connection-table">
+        <thead><tr><th>Player</th><th>You missed</th><th>They missed</th><th>Signal</th></tr></thead>
+        <tbody id="connection-players"></tbody>
+      </table>
+      <p id="connection-advice"></p>
+      <p id="connection-more" class="muted advice"></p>
+      <h3>Last messages</h3>
+      <canvas id="connection-plot" role="img" aria-label="The latest time slots, a row for each player: sent, heard or missed"></canvas>
+      <div id="connection-key"></div>
+      <label class="check"><input id="connection-strip" type="checkbox"> Show while playing</label>
+      <h3>Codes</h3>
+      <pre id="connection-codes"></pre>
+      <button id="connection-copy">Copy all</button>
+      <p class="muted advice">The latest 10 matches, kept only on this phone.</p>
+      <div id="connection-events"></div>
     </div>
   </div>
 

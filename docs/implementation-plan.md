@@ -9,11 +9,11 @@ we did. If work here shows the contract is wrong, change the architecture first 
 |---|---|---|
 | Design documents | Revised 2026-12-23 with the decisions below | |
 | M0 Scaffold | Published 2026-12-23 | Airplane-mode check on a phone |
-| M1 Audio probe | Built; T1 and T3 pass Gate 1 on path 0 | Gate 1 on T2, the iPhone |
+| M1 Audio probe | Built; T1, T2 and T3 pass Gate 1 on path 0 | Which speaker T2 uses (K1); `LINK` from T2 at 1 m will show whether it matters |
 | M2 Physical layer | Built and audited 2026-12-23; first real links 2026-12-25, T1 and T3 both ways at 0.3 m, all profiles pass | Gate 2: 1 m passes both ways with T3's top edge toward T1, but not T1 to T3 with T3 turned round (K3). **Fails hand-held over a hard floor**, so profile E was added. Left: E hand-held, 2 m, T2 |
-| M3 Link and session | Built 2026-12-26; tested only in simulated air and headless Firefox. **Nothing of it has run on a real device** | Gate 3, which needs phones; Gate 2 is still open too |
+| M3 Link and session | Built 2026-12-26; runs on real phones: `NET` with two devices and first matches | Gate 3: one of the two-device runs lost 22% from T2 to T1; 3 and 4 devices untested. Gate 2 is still open too |
 | M4 Falling blocks, solo | Built 2026-12-23; tested only in Node and headless Firefox | Tuning on real phones |
-| M5 Versus | Rules and bots built 2026-12-23; matches over sound built 2026-12-26, tested only in simulated air and headless Firefox | Gate 3, then Gate 4 on real phones |
+| M5 Versus | Rules and bots built 2026-12-23; matches over sound built 2026-12-26; a few real two-player matches went well | Gate 3, then Gate 4 on real phones |
 | M6 Hardening | Not started | M5 |
 | M7 More games | *Trios* built 2026-12-23, solo and against bots; tested only in Node and headless Firefox | Tuning on real phones |
 
@@ -38,7 +38,7 @@ we did. If work here shows the contract is wrong, change the architecture first 
 | ID | Device | Browser | Used for |
 |---|---|---|---|
 | T1 | Samsung Galaxy A53, Android 16 | Firefox 163 | Main device; every gate |
-| T2 | Older iPhone | Safari | iPhone routing (K1) and band (K2) |
+| T2 | Older iPhone with a home button, exact model and iOS version to be confirmed | Safari 26 | iPhone routing (K1) and band (K2) |
 | T3 | iPad mini (5th generation), iPadOS 26.5 | Safari 26 | Tablet speakers and layout; third player |
 | T4 | Linux laptop | Firefox | Fourth player; independent recordings of what phones emit |
 
@@ -192,6 +192,33 @@ Can run alongside M1–M3.
 
 > **Gate 4: is it fun?** Ten complete matches with 2 and 4 people, with no stuck session.
 
+### M5b Connection details in the game
+**Built 2026-12-31**, tested in simulated air and headless Firefox. When a match goes wrong, the person can see what was lost and copy codes, without opening `diag.html`.
+
+*Where it is:* a small "Connection" button in the lobby, in the box that the match's top-left button opens, and on the result. Never on the
+board itself. `diag.html` also lists the codes of recent matches, for when the game page has been closed.
+
+*What it shows:*
+- For each other player: frames lost **from** them, frames of mine lost **by** them, SNR, and the longest silence.
+- The slot plot that `NET` uses, live.
+- Own transmit level, events with their hints, codes of the last 10 matches, and "Copy all".
+- A switch, off by default, that keeps a thin version of the plot on screen while playing. It takes no touches and covers no control.
+
+*Steps:*
+1. [x] Take loss, SNR, underruns and recalibrations out of `NetMeter` into a meter that works for any game; `NET` uses it too and must give the same figures.
+   Latency stays in `NET`: a game's frames do not carry the time.
+2. [x] The session passes on the heard mask of each `GAME` frame. It already arrives and says who heard this phone in the last cycle, so
+   **one phone's code covers both directions**. No change to frames or protocol version.
+3. [x] Report code `GAME`, test 5: game ID, match number, length, how it ended, profile, own slot, players, loss both ways per slot in 2% steps, transmit level, lowest SNR,
+   longest silence, recalibrations, underruns. `tools/decode-report.mjs` reads it.
+4. [x] A match log fed by the station, from the first tap to the end of the session. It records every event, also those the lobby does not show, and how a session
+   ended, crashes included. Codes of the last 10 matches stay in this browser's storage and are never sent.
+5. [x] The panel and the thin plot. Opening it does not stop a match; Back closes it first. Redrawn at most once a slot.
+6. [x] Tests: the meter against simulated loss in one direction only, codes both ways, a crash and a cut-off, storage blocked. The smoke test opens the panel during a match,
+   checks that the game goes on and copies a code. Architecture sections 7 and 9 updated first.
+
+> **Done when:** after a match with the sound blocked in one direction for a while, either phone's code alone shows which direction failed and for how long.
+
 ### M6 Hardening
 - [ ] Calls, screen lock and volume changes mid-match
 - [ ] Two groups in one room
@@ -267,10 +294,54 @@ distance, place, the site version shown on the page, and each report code, plus 
 | 2026-12-25 | T1 sending, T3 listening, 1 m, both hand-held upright by one person, screens facing each other, over tile and near a wooden table, partly over carpet | `LINK` N | `3B00-01ZV-FE22-QX` | **Fail at every level.** At 0 dB: 63 of 64 lost, SNR 20 dB, raw errors 27%, echo 4 ms |
 | 2026-12-25 | T1 sending, T3 listening, 1 m, both hand-held upright by one person, screens facing each other, over tile and near a wooden table, partly over carpet | `LINK` W | `3B20-00ED-FD30-JN` | **Fail at every level.** At 0 dB: 14 of 64 lost, SNR 20 dB, raw errors 13%, echo 6 ms. During one W level nearly every frame arrived over carpet and none over tile, so W cannot be compared with N and R here |
 | 2026-12-25 | T1 sending, T3 listening, 1 m, both hand-held upright by one person, screens facing each other, over tile and near a wooden table, partly over carpet | Events | `A10x2`, `P02x3` | Echo again (K3): T1's speaker points at the floor. N and R match the simulator with the direct sound about 5 dB below the echo |
+| 2026-12-29 | T2 iPhone, Safari 26, private tab, site `35675fc3` | `ENV`, twice | `1A11-0TZB-1101-H4` | Same code as T3: 48 kHz, echo cancellation reported off, noise suppression not reported |
+| 2026-12-29 | T2 iPhone, Safari 26, private tab, site `35675fc3`, media volume not stated | `LOOP` path 0 | `2A08-4458-8876-530R-0N1` | **Pass at −24 dB**, the quietest level tried. 24 dB SNR from 17.5 to 18.5 kHz, 21 at 19, 18 at 19.5, 15 at 20 kHz; noise −96 dBFS; delay 60 ms and steady |
+| 2026-12-29 | T2 iPhone, Safari 26, private tab, site `35675fc3`, media volume not stated | `LOOP` path 0 | `2A08-779B-BBAA-830V-0RA` | **Pass at −24 dB**. 33 dB SNR from 17.5 to 18.5 kHz, 30 at 19 and 19.5, 24 at 20 kHz; noise −108 dBFS, 12 dB less than in the first run, which explains the better SNR; delay 67 ms and steady |
+| 2026-12-29 | T2 iPhone, Safari 26, private tab, site `35675fc3` | Events over 2 `ENV` and 2 `LOOP` runs | `A10x4` | Audio skipped four times, as often as on T3 or more; both `LOOP` delays stayed steady |
+| 2026-12-29 | T1 sending, T2 listening, path 0, site `35675fc3`; about 1 m, both hand-held upright, screens facing, over a rug on tile, people talking, some shifting about, T2 at half volume, T1's volume not stated | `LINK` R | `3C10-8024-B700-4G` | **Pass at −24 dB**, the quietest level tried: 2 of 64 lost, SNR 12 dB (worst tenth 4), raw errors 4%, no echo measured |
+| 2026-12-29 | T1 sending, T2 listening, path 0, site `35675fc3`; about 1 m, both hand-held upright, screens facing, over a rug on tile, people talking, some shifting about, T2 at half volume, T1's volume not stated | `LINK` E | `3C30-8004-7500-20` | **Pass at −24 dB**: 0 of 64 lost, SNR 5 dB (worst tenth 1), raw errors 4%, no echo measured, load 1%. First real frames with E. One more `A10` over both runs |
+| 2026-12-29 | T2 sending, T1 listening, path 0, site `35675fc3`; about 1 m, both hand-held upright, screens facing, over a rug on tile, people talking, some shifting about, T2 at half volume, T1's volume not stated | `LINK` R | `3C10-4002-8610-N5` | **Pass at −12 dB**, after failing at −24 and −18: 0 of 64 lost, SNR 6 dB (worst tenth 2), raw errors 2%, echo 2 ms |
+| 2026-12-29 | T2 sending, T1 listening, path 0, site `35675fc3`; about 1 m, both hand-held upright, screens facing, over a rug on tile, people talking, some shifting about, T2 at half volume, T1's volume not stated | `LINK` E | `3C30-4013-7510-35` | **Pass at −12 dB**, after failing at −24 and −18: 1 of 64 lost, SNR 4 dB (worst tenth 0), raw errors 3%, echo 2 ms. No events |
+| 2026-12-29 | T2 sending, T1 listening, path 0, site `35675fc3`; about 1 m, both hand-held upright, screens facing, over a rug on tile, people talking, some shifting about, T2 at half volume, T1's volume not stated | Live spectrum on T1, by eye | none | Very little signal, with the trace lying at −120 dB. That is the bottom of the chart, where anything quieter is drawn too |
+| 2026-12-31 (reported) | T2 with T1; small room about 3.5 m square with furniture and dense, garage-type carpet, site `35675fc3`; distance not stated | `NET` E, seen from T2 joining | `4A31-20ZZ-ZZZ0-9D01-WB` | T2 lost 0% of T1's frames; latency 0.9 s, 1.3 s at the 95th percentile, one underrun. **T1, hosting, lost about 22% of T2's frames** (read from its screen, no code), so this run fails Gate 3 |
+| 2026-12-31 (reported) | T2 hosting, the other device presumably T1; small room about 3.5 m square with furniture and dense, garage-type carpet, site `35675fc3`; distance not stated | `NET` E, seen from T2 | `4A30-2Z0Z-ZZZ0-9C01-6J` | 0% lost, 25 dB SNR, latency 0.9 s, 1.2 s at the 95th percentile, one underrun |
+| 2026-12-31 (reported) | T1 joining, a separate run; small room about 3.5 m square with furniture and dense, garage-type carpet, site `35675fc3`; distance not stated | `NET` E, seen from T1 | `4A31-20ZZ-ZZZ0-AD00-4Y` | 0% lost, latency 1.0 s, 1.3 s at the 95th percentile. The code rounds to 0.1 s, so it does not show which side of the 1 s limit this is |
+| 2026-12-31 (reported) | T1 hosting, a separate run; small room about 3.5 m square with furniture and dense, garage-type carpet, site `35675fc3`; distance not stated | `NET` E, seen from T1 | `4A30-2Z0Z-ZZZ0-AD00-Z1` | As above |
+| 2026-12-31 (reported) | T2 hosting; small room about 3.5 m square with furniture and dense, garage-type carpet, site `35675fc3`; distance not stated | A few real matches | none | **First real matches over sound.** "Worked great, no obvious issues" |
 
 ## Worklog
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
+
+### 2026-12-31: Connection details in the game
+- Built M5b as planned, after a mockup the user approved: connection panel, thin plot, report code `GAME`, codes of the last 10 matches also on `diag.html`.
+- `NetMeter` and the games share `LinkMeter`; the existing `NET` tests pass unchanged.
+- With real modem sound in simulated air, one direction was silenced for 2 s: both phones' codes name the same direction and about the same loss and silence.
+- In headless Firefox the panel opens during a three-phone match, the game goes on, Back closes only the panel, and the thin plot covers nothing.
+- The plot marks a missed frame up to a cycle late, and with three or more players it does not say who missed it; the table does.
+- **Not yet tried on real phones.** To do: copying on the iPhone, and the smaller board there with the thin plot on.
+
+### 2026-12-31: `NET` and first real matches on phones
+- T1 and T2 play real matches over sound with no obvious trouble. All four `NET` codes show 0% loss (under 2%) of what that phone listened to, and about 0.9 to 1.0 s latency.
+- One run lost about 22% from T2 to T1, none the other way. T2 was the weaker sender in `LINK` too. The cause of this run's loss is not known.
+- A code shows only what its own phone failed to hear, so that loss is in none of the codes. M5b reports both directions.
+
+### 2026-12-29: the iPhone passes Gate 1
+- T2 hears itself on path 0 at −24 dB with 18 dB SNR or more across 17.5–19.5 kHz in both runs. The band falls off only gently above 19 kHz, so K2 does not
+  show here.
+- **K1 stays open.** `LOOP` cannot tell the call speaker from the loudspeaker, because the microphone is so close to both, and T2
+  runs Safari 26 while K1 was reported on iOS 27.
+- T2 used a private tab, which may lose the offline copy when it closes. Do the airplane-mode check in a normal tab.
+- **First real frames with E:** T1 to T2 passes at −24 dB with E (0 of 64 lost at 5 dB SNR) and R (2 of 64 at 12 dB). Neither run
+  measured any echo, so this does not yet show that E copes with it.
+- **T2 is the quiet sender.** T2 to T1 passes with E and R, but needs −12 dB, 12 dB more than T1 to T2, and arrives with only 4 to 6 dB SNR.
+  T3 to T1 passed with R at −24 dB with 8 dB SNR at 1 m. T2 was at half volume, so a low setting is unlikely, unless iOS keeps a separate
+  volume while the microphone is open. That leaves the call speaker (K1), a weaker loudspeaker, or its direction.
+- Both directions had the same distance and pose, so the 12 dB lies in the devices or their volume settings, not in the placement. The changing
+  direction and position may explain why the worst tenth of frames is 4 to 8 dB below the median.
+- **Hand-held at 1 m works over a rug**, with people talking, both ways with E and R. T1 and T3 failed in this pose over bare tile, with N, R and W
+  and the earlier receiver. Bare tile with E is still untested.
+- **Next:** T2 to T1 again at a known distance and volume, with T2's charging port toward T1 and then its top; then E and R hand-held over the hard floor.
 
 ### 2026-12-26: link, session, `NET` and matches over sound
 **Nothing of this has run on a real device.** All numbers below come from simulated air or headless Firefox, so Gate 3 stays open.

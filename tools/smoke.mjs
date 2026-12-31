@@ -728,6 +728,29 @@ async function checkFriends(page, base) {
   await sleep(3000); // the others hear of it
   await guests[1].shot("friends-match", PHONE, "viewport");
   await guests[0].shot("friends-out", PHONE, "viewport");
+
+  // The connection panel, while this phone still plays.
+  const watcher = guests[1];
+  const codesOf = async (phone) => (await phone.eval(text("connection-codes"))).match(/^5A\S+$/gm).map((code) => decodeReport(code).values);
+  await watcher.tap("#pause");
+  await watcher.tap("#overlay [data-connection]");
+  await watcher.until(`${shown("#connection")} && document.querySelectorAll("#connection-players tr").length === 2`, "the connection panel");
+  await sleep(1500);
+  await watcher.shot("connection", PHONE, "viewport");
+  const [playing] = await codesOf(watcher);
+  assert.deepEqual([playing.gameId, playing.ending, playing.players], [1, "playing", 3]);
+  assert.ok(playing.missedPct[0] !== null && playing.lossPct[0] !== null, "both directions are known");
+  await watcher.eval(`document.getElementById("connection-strip").click()`);
+  await watcher.eval("history.back()");
+  await watcher.until(`!${shown("#connection")}`, "Back to close the panel");
+  assert.equal(await watcher.eval(shown("#overlay")), true, "Back closes only the panel");
+  await watcher.tap("[data-main]");
+  await sleep(1000);
+  assert.equal(await watcher.eval(`!${shown("#overlay")} && document.getElementById("strip").clientWidth > 0`), true);
+  const [overlap] = await watcher.eval(`[document.querySelector("#stage canvas").getBoundingClientRect().bottom - document.getElementById("strip").getBoundingClientRect().top]`);
+  assert.ok(overlap <= 0, `the thin plot covers ${overlap} px of the game`);
+  await watcher.shot("connection-strip", PHONE, "viewport");
+  step(`the connection panel opens during a match, and the thin plot stays, after ${since()}`);
   await lose(guests[1]);
   await each((phone) => phone.until(`${shown("#overlay")} && !document.querySelector("[data-main]").disabled`, "the final result", 30000));
   const results = await each((phone) => phone.eval(text("overlay")));
@@ -737,6 +760,14 @@ async function checkFriends(page, base) {
   await host.shot("friends-won", PHONE, "viewport");
   await guests[1].shot("friends-lost", PHONE, "viewport");
   step(`all three agree who won, after ${since()}`);
+
+  await sleep(800);
+  await host.tap("#overlay [data-connection]");
+  await host.until(shown("#connection"), "the panel after a match");
+  await host.shot("connection-result");
+  assert.deepEqual((await codesOf(host)).map((m) => m.ending), ["won"]);
+  await host.tap("#connection-close");
+  assert.equal(await host.eval(shown("#overlay")), true);
 
   await sleep(800); // the result ignores early taps
   await tapEach("[data-main]");
@@ -787,6 +818,9 @@ async function checkFriends(page, base) {
   assert.match(await host.eval(text("overlay")), /You won/);
   assert.match(await guests[1].eval(text("overlay")), /You came 2nd of 2[^]*Player 1 won/);
   step(`a match of Trios, with a winner both agree on, after ${since()}`);
+  await host.goto(`${base}diag.html`);
+  await host.until(`document.documentElement.hasAttribute("data-ready")`, "the diagnostics page");
+  assert.match(await host.eval(text("codes")), /^Trios \d+ [^]*\n5A/, "the codes of matches are on the diagnostics page too");
   for (const phone of phones) noProblems(phone);
 }
 

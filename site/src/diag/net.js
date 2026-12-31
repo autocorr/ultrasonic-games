@@ -3,6 +3,7 @@
 // (architecture section 9). Pure: it is fed the station's messages and the present heard-time sample.
 
 import { SAMPLE_RATE } from '../phy/profiles.js';
+import { LinkMeter } from './link-meter.js';
 
 export const NET_GAME_ID = 15;
 /** The match clock at which every device reports itself lost, which ends the match. */
@@ -13,13 +14,6 @@ export const PASS_LATENCY_MS = 1000;
 const PASS_LATENCY_PLAYERS = 4;
 /** A run that stopped before this is not the test. */
 const FULL_SECONDS = 55;
-
-const median = (values) => {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = sorted.length >> 1;
-  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-};
 
 /**
  * The value below which a share `q` lies, of a mixture of even spreads: each segment holds `width` worth of
@@ -44,12 +38,9 @@ export function quantile(segments, q) {
 }
 
 export class NetMeter {
-  #profile = null;
-  #recalibrations = 0;
-  #underruns = 0;
-  #match = null; // { self, roster, startAt }
-  #peers = new Map(); // id → { expected, heard, snr, covered, segments }
-  #txErrorMs = null;
+  #link = new LinkMeter();
+  #match = null; // { startAt }
+  #peers = new Map(); // id → { covered, segments }
   #lost = false;
 
   /**
@@ -57,20 +48,15 @@ export class NetMeter {
    * @param {number} now the present heard-time sample
    */
   receive(message, now) {
-    if (message.type === 'state') this.#profile = message.state.profile ?? this.#profile;
-    else if (message.type === 'event') {
-      if (message.code === 'A08') this.#recalibrations++;
-      if (message.code === 'A10') this.#underruns++;
-    } else if (message.type === 'match') {
+    if (['state', 'event', 'match'].includes(message.type)) this.#link.receive(message, now);
+    if (message.type === 'match') {
       const { self, roster, startAt } = message;
-      this.#match = { self, roster: [...roster], startAt };
-      this.#peers = new Map(roster.filter((id) => id !== self)
-        .map((id) => [id, { expected: 0, heard: 0, snr: [], covered: 0, segments: [] }]));
-      this.#txErrorMs = null;
+      this.#match = { startAt };
+      this.#peers = new Map(roster.filter((id) => id !== self).map((id) => [id, { covered: 0, segments: [] }]));
       this.#lost = false;
     } else if (this.#match) {
       if (message.type === 'clock') this.#match.startAt = message.startAt;
-      else if (message.type === 'slot') this.#slot(message, now);
+      else if (message.type === 'slot' && this.seconds(now) <= NET_SECONDS) this.#link.receive(message, now); // nothing is expected later
       else if (message.type === 'heard') this.#heard(message, now);
     }
   }
@@ -86,20 +72,6 @@ export class NetMeter {
     this.#lost ||= seconds >= NET_SECONDS;
     // Once lost the state is the loss time, in 0.1 s, and stays the same.
     return this.#lost ? { phase: 1, bits: NET_SECONDS * 10 } : { phase: 0, bits: Math.floor(seconds * 100) };
-  }
-
-  #slot({ layout, player, sent, heard, snrDb, offset }, now) {
-    if (layout !== 'match' || this.seconds(now) > NET_SECONDS) return;
-    if (player === this.#match.self) {
-      if (sent && offset !== null) this.#txErrorMs = Math.max(this.#txErrorMs ?? 0, (Math.abs(offset) * 1000) / SAMPLE_RATE);
-      return;
-    }
-    const peer = this.#peers.get(player);
-    if (!peer) return;
-    peer.expected++;
-    if (!heard) return;
-    peer.heard++;
-    if (snrDb !== null) peer.snr.push(snrDb);
   }
 
   /** The payload is here only now: `at` in the message is when its first sound arrived. */
@@ -119,7 +91,6 @@ export class NetMeter {
    */
   result(now) {
     if (!this.#match) return null;
-    const { self, roster } = this.#match;
     const seconds = Math.max(0, this.seconds(now));
     const end = Math.min(NET_SECONDS, seconds);
     const segments = [...this.#peers.values()].flatMap((peer) => (peer.covered < end
@@ -128,16 +99,9 @@ export class NetMeter {
       const found = quantile(segments, q);
       return found === null ? null : 1000 * found;
     };
-    const lossPct = Array(6).fill(null);
-    const snrDb = Array(6).fill(null);
-    for (const [id, peer] of this.#peers) {
-      if (peer.expected) lossPct[id] = (100 * (peer.expected - peer.heard)) / peer.expected;
-      snrDb[id] = median(peer.snr);
-    }
+    const { profile, slot, roster, players, lossPct, snrDb, txErrorMs, recalibrations, underruns } = this.#link.result(now);
     return {
-      profile: this.#profile, slot: self, roster, players: roster.length, lossPct, snrDb, txErrorMs: this.#txErrorMs,
-      latencyMedianMs: ms(0.5), latencyP95Ms: ms(0.95), recalibrations: this.#recalibrations, underruns: this.#underruns,
-      seconds,
+      profile, slot, roster, players, lossPct, snrDb, txErrorMs, latencyMedianMs: ms(0.5), latencyP95Ms: ms(0.95), recalibrations, underruns, seconds,
     };
   }
 }

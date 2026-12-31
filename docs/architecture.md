@@ -568,6 +568,7 @@ characters or piece colours. Pages must not describe a game by naming a commerci
 | 2 `LOOP` | 1 | Tone sweep heard by the same phone, noise floor, loopback delay; run per audio path |
 | 3 `LINK` | 2 | 64 `DIAG` frames one way per profile and level: loss, SNR, echo |
 | 4 `NET` | 2–6 | Full slot schedule for 60 s: loss per peer, timing, latency |
+| 5 `GAME` | 2–6 | Not a test: how the links did in a real match, recorded by the game |
 
 `LOOP` and `LINK` start at −24 dB and rise in 6 dB steps, up to the first level that passes or to 0 dB.
 The `LINK` sender gets no answer, so it plays every level until someone stops it.
@@ -588,6 +589,15 @@ It also shows a live spectrum, a slot timeline and an event log, and can export 
 the time from an action to its arrival at this phone, for actions spread evenly over the test: every moment since the last payload received counts
 until the next one arrives, so waiting, airtime and lost frames are included. The delay inside the microphone is not seen, so it reads up to 0.1 s low. A host stays 12 slots after its own result, so that the others get theirs. A run
 that ends after 10 to 55 s gives a code, but is shown as cut short. The limit of 1 s for the median is judged with up to 4 devices.
+
+**Connection panel.** The lobby, the box behind a real match's top-left button, and the result have a "Connection" button, never the board itself. The
+panel shows frames lost in both directions, signal, silences, the slot timeline, events and codes. It does not stop the match, and Back closes it
+first. A switch, off by default, keeps a one-row timeline below the board, which shrinks to make room.
+
+The `GAME` code costs no airtime: every `GAME` frame's heard mask says whether its sender heard this phone in the cycle before, so **one phone's code covers
+both directions**. A player's first mask in a match is about the lobby and does not count. A player who left or was lost (`L03`) is not
+expected again until heard. A code is made when a match starts, brought up to date every 10 s and closed with how it ended. The latest 10 stay in
+this browser's storage and are never sent; `diag.html` lists them too. Latency is not in it, since a game's state does not carry the time.
 
 ### 9.1 Report codes
 
@@ -610,6 +620,7 @@ character first, limited to 0–1022, and `ZZ` means not measured. Feature field
 | `ENV` | OS; browser engine; browser major version (2 characters); features A; features B; context rate; microphone rate; base latency (10 ms); output latency (10 ms) |
 | `LOOP` | audio path; transmit level (−3 dB); SNR at 15, 16, 17, 17.5, 18, 18.5, 19, 19.5 and 20 kHz (3 dB each); loopback delay (20 ms); delay variation (1 ms); noise floor (−4 dBFS); clipped samples (0 none, 1 some) |
 | `LINK` | profile (plus 16 if quieter levels were not measured); audio paths (the listener's plus 4 × the sender's); transmit level (−3 dB); frames lost of 64 (2 characters); raw bit errors (1%); median SNR (2 dB, 0 means −10 dB); 10th-percentile SNR (likewise); delay spread (2 ms); size of the frequency offset, without its sign (5 Hz) |
+| `GAME` | game ID; match number (2 characters); length in seconds (2 characters); how it ended; profile; own slot; players; loss from each of slots 0–5 (2%); loss of this phone's frames at each of slots 0–5 (2%); transmit level (−3 dB); weakest median SNR (2 dB, 0 means −10 dB); longest silence heard (0.5 s); longest time not heard by someone (0.5 s); recalibrations; underruns |
 | `NET` | profile; own slot; players; loss from each of slots 0–5 (4%); worst transmit timing error (1 ms); latency median and 95th percentile (100 ms each); recalibrations; underruns |
 
 | Enumerated field | Values |
@@ -620,6 +631,7 @@ character first, limited to 0–1022, and `ZZ` means not measured. Feature field
 | Features B (bits 0–4) | `setSinkId`, wake lock, installed app, echo cancellation reported off, noise suppression reported off |
 | Rates | 0 other, 1 = 48 000, 2 = 44 100, 3 = 16 000, 4 = 24 000, 5 = 96 000 |
 | Profile | 0 N, 1 R, 2 W, 3 E; add 8 for test band T |
+| How a match ended | 0 unknown, 1 still playing, 2 won, 3 lost, 4 draw, 5 no winner, 6 left, 7 host left, 8 lost touch, 9 crashed, 10 sound lost |
 
 ### 9.2 Event codes
 

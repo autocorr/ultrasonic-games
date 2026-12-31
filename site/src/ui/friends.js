@@ -4,10 +4,12 @@
 import { PROFILES } from "../phy/profiles.js";
 import { AUDIO_PATHS, supportedPaths } from "../audio/paths.js";
 import { EVENT_CODES } from "../diag/events.js";
+import { MatchLog } from "../diag/match-log.js";
 import { TARGET_SNR_DB } from "../session/level.js";
 import { openStation as openRealStation } from "../session/client.js";
 import { makeLiveMatch } from "../session/live.js";
 import { aimKey } from "../games/shared/view.js";
+import { makeConnection } from "./connection.js";
 import { GAMES, SETTINGS, load, rankOf, save, statsOf } from "./menu.js";
 import { play } from "./play.js";
 import { keepAwake } from "./wakelock.js";
@@ -124,6 +126,11 @@ export function startFriends({ openStation = openRealStation } = {}) {
     $(id).addEventListener("change", () => save(SETTINGS, { profile: Number($("friends-profile").value), path: Number($("friends-path").value) }));
   }
   const gameById = (id) => GAMES.find((game) => game.id === id);
+  const log = new MatchLog({ nameOf: (id) => gameById(id)?.name ?? `Game ${id}` });
+  const connection = makeConnection({
+    log,
+    barsOf: ({ players, profile }) => players.filter((p) => !p.self).reduce((least, p) => Math.min(least, linkOf(p, profile)[0]), players.length > 1 ? 3 : 0),
+  });
   $("friends-game").append(...GAMES.map((game) => new Option(game.name, game.id)));
   $("friends-games").append(...GAMES.map((game) => {
     const button = element("button", { className: "wide", textContent: game.name });
@@ -160,6 +167,7 @@ export function startFriends({ openStation = openRealStation } = {}) {
     $("friends-found-code").textContent = phase === "found" ? state.code : "";
     $("friends-retry").hidden = phase !== "error";
     $("friends-lobby").hidden = !lobby || asking;
+    $("friends-connection").hidden = asking || !["lobby", "error"].includes(phase);
     $("friends-advice").hidden = asking || phase === "error";
     $("friends-autolock").hidden = !session || session.awake;
     $("friends-ask").hidden = !asking;
@@ -284,11 +292,13 @@ export function startFriends({ openStation = openRealStation } = {}) {
       if (mine !== attempt) return;
       opening = null;
       const known = EVENT_CODES[failure.code];
+      log.event(failure);
       return fail(known ? `${known.title} (${failure.code}). ${known.hint}` : `Could not start: ${failure.message}`);
     }
     if (mine !== attempt) return; // left meanwhile, and closed there
     opening = null;
     const listening = [
+      connection.follow(station), // first, so that it still sees how a session ends
       station.on("state", ({ state }) => follow(state)),
       station.on("match", (match) => runMatch(station, match)),
       station.on("audio-lost", () => {
@@ -304,7 +314,8 @@ export function startFriends({ openStation = openRealStation } = {}) {
     render();
   }
 
-  function note({ code }) {
+  function note({ code, detail }) {
+    log.event({ code, detail });
     if (!PROBLEMS.has(code)) return;
     problem = { text: `${EVENT_CODES[code].title} (${code}). ${EVENT_CODES[code].hint}`, until: performance.now() + PROBLEM_MS };
   }
@@ -324,10 +335,11 @@ export function startFriends({ openStation = openRealStation } = {}) {
     if (!game) return fail(ENDINGS.version);
     const match = makeLiveMatch({ game, station, match: message });
     playing = true;
+    connection.close();
     asking = false;
     problem = { text: "", until: 0 };
     view.hidden = true;
-    const how = await play({ game, match, stage: $("stage"), aimKey, sound: () => $("sound").checked,
+    const how = await play({ game, match, stage: $("stage"), aimKey, details: connection, sound: () => $("sound").checked,
       describe: () => describeMatch(game, match) });
     playing = false;
     match.close();
@@ -353,6 +365,7 @@ export function startFriends({ openStation = openRealStation } = {}) {
   $("friends-resume").addEventListener("click", () => session?.station.context.resume().catch(() => {}));
   $("friends-ready").addEventListener("click", () => send({ type: "ready", ready: !session.station.state.players.find((p) => p.self)?.ready }));
   $("friends-game").addEventListener("change", () => send({ type: "game", gameId: Number($("friends-game").value) }));
+  $("friends-connection").addEventListener("click", () => connection.open(() => $("friends-connection").focus({ preventScroll: true })));
   $("friends-leave").addEventListener("click", close);
   $("friends-ask-leave").addEventListener("click", close);
   $("friends-stay").addEventListener("click", () => {
@@ -363,6 +376,10 @@ export function startFriends({ openStation = openRealStation } = {}) {
   // Back asks before it leaves a session. During a match, the play screen handles it.
   window.addEventListener("popstate", () => {
     if (screen === "closed" || playing || history.state?.friends) return;
+    if (connection.isOpen()) {
+      connection.close();
+      return history.pushState({ friends: true }, "");
+    }
     if (!session) return close();
     asking = true;
     render();

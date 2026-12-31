@@ -105,6 +105,26 @@ const SCHEMA = {
       count("underruns", "Underruns"),
     ],
   },
+  GAME: {
+    number: 5,
+    fields: [
+      int("gameId", "Game", 0, 15),
+      wide("matchNumber", "Match number", 255),
+      wide("seconds", "Length in seconds", UNMEASURED_WIDE - 1),
+      oneOf("ending", "How it ended", ["unknown", "playing", "won", "lost", "draw", "no winner", "left", "host left", "lost touch", "crashed", "sound lost"]),
+      PROFILE,
+      int("slot", "Own slot", 0, 5),
+      int("players", "Players", 1, 6),
+      ...nums("lossPct", 2, "%", [0, 1, 2, 3, 4, 5].map((i) => `Missed from slot ${i}`)),
+      ...nums("missedPct", 2, "%", [0, 1, 2, 3, 4, 5].map((i) => `Missed by slot ${i}`)),
+      LEVEL,
+      num("snrDb", "Weakest median SNR", 2, "dB", { signed: true, down: true, base: -10 }),
+      num("silenceS", "Longest silence heard", 0.5, "s"),
+      num("silenceOfUsS", "Longest time not heard", 0.5, "s"),
+      count("recalibrations", "Recalibrations"),
+      count("underruns", "Underruns"),
+    ],
+  },
 };
 /** Older formats that can still be read. */
 const OLD_FIELDS = {
@@ -209,7 +229,7 @@ const group = (text) => text.match(/.{1,4}/g).join("-");
 /**
  * Builds a report code, grouped in fours. Null, undefined or NaN mean "not measured";
  * an unmeasured feature flag is sent as absent because the mask has no other way to say it.
- * @param {"ENV"|"LOOP"|"LINK"|"NET"|number} test name or test number
+ * @param {"ENV"|"LOOP"|"LINK"|"NET"|"GAME"|number} test name or test number
  * @param {Record<string, any>} values keys as in the schema
  * @returns {string}
  * @throws {ReportError} on a value that does not fit, or a key the test does not have
