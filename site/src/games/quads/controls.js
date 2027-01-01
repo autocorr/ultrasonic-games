@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Turns touches and keys into one input per tick for Quads (architecture section 8.4). No DOM: events and their times are passed in.
+// Turns touches and keys into one input per tick for Quads (architecture section 8.5). No DOM: events and their times are passed in.
 
 const TAP_MS = 300;
 const START_PX = 10; // less movement than this is a tap

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Runs the real pages in headless Firefox:  node tools/smoke.mjs [--shots DIR] [--dark] [--only pages|sound|quads|trios|play|friends|net] [--firefox PATH]
+// Runs the real pages in headless Firefox:  node tools/smoke.mjs [--shots DIR] [--dark] [--only pages|sound|quads|trios|updraft|play|friends|net] [--firefox PATH]
 //
 // Needs Firefox, nothing else: it is driven by WebDriver BiDi over Node's WebSocket. Uses a throwaway
 // profile, Firefox's fake microphone, and output volume 0, so it neither listens nor makes a sound.
@@ -680,6 +680,89 @@ async function checkTrios(page, base) {
   noProblems(page);
 }
 
+/** Updraft by touch and keys, on the real play screen, with the game state in reach. */
+async function checkUpdraft(page, base) {
+  const { width, height } = PHONE;
+  await page.goto(base);
+  await page.until(`!document.getElementById("updraft-solo").disabled`, "the menu");
+  await page.tap("#updraft-solo");
+  await page.until(`!document.getElementById("count").hidden`, "the countdown");
+  await page.shot("updraft-count", PHONE, "viewport");
+  await page.until(`document.getElementById("count").hidden`, "the start");
+  await page.eval("history.back()");
+  await page.until(`!document.getElementById("overlay").hidden`, "going back to pause");
+  await page.tap("[data-quit]");
+  await page.until(`!document.getElementById("menu").hidden`, "the menu");
+  step("Updraft starts from the menu, pauses and leaves");
+
+  await page.eval(`(async () => {
+    const { play } = await import("./src/ui/play.js");
+    const updraft = (await import("./src/games/updraft/index.js")).default;
+    const { addDrop, newBlock } = await import("./src/games/updraft/rules.js");
+    const { makePractice } = await import("./src/session/practice.js");
+    const make = () => { const match = makePractice({ game: updraft, seed: 4, bots: 3, skill: 0 }); window.game = { state: match.state, updraft, addDrop, newBlock }; return match; };
+    const button = document.createElement("button");
+    button.id = "begin";
+    button.textContent = "begin";
+    document.body.prepend(button);
+    button.addEventListener("click", () => play({ game: updraft, match: make(), again: make, stage: document.getElementById("stage"),
+      sound: () => true, describe: () => ({ title: "End", lines: [] }) }));
+  })()`);
+  await page.tap("#begin");
+  await page.until(`!document.getElementById("count").hidden`, "the countdown");
+  await page.until(`document.getElementById("count").hidden`, "the start");
+  const place = async (x, y) => (await page.eval(`(() => { const at = game.updraft.layout(game.state, { width: ${width}, height: ${height}, dpr: devicePixelRatio });
+    return [at.board.x + (${x} + 0.5) * at.cell, at.board.y + at.board.h - (${y} + 0.5) * at.cell]; })()`)).map(Math.round);
+  const column = (x) => page.eval(`game.state.ground[${x}].map((block) => block.kind)`);
+  // Columns from the left, each from the bottom up. No new blocks come.
+  const reset = (columns) => page.eval(`(() => { const s = game.state; s.rafts.length = s.drops.length = s.junk.length = 0; s.untilDrop = 1e9; s.label = null;
+    s.ground = ${JSON.stringify(columns)}.map((kinds) => kinds.map((kind) => game.newBlock(s, kind))); })()`);
+  const board = [[1, 2, 3, 4, 5], [2, 1, 4, 3, 6], [4, 1, 5, 6, 2], [3, 5, 6, 2], [6, 4, 2, 5], [5, 3, 1], [2, 6, 3], [4, 5]];
+
+  await reset(board);
+  await page.swipe(await place(7, 0), await place(7, 1), 120);
+  await sleep(200);
+  assert.deepEqual(await column(7), [5, 4]);
+  const [x, y] = await place(6, 1);
+  await page.swipe([x, y], [x, y - 13], 40);
+  await sleep(200);
+  assert.deepEqual(await column(6), [2, 3, 6]);
+  await page.swipe(await place(0, 0), await place(0, 1), 100);
+  await page.until("game.state.rafts.length === 1", "the lift-off");
+  await sleep(350);
+  await page.shot("updraft-flight", PHONE, "viewport");
+  await page.until("!game.state.rafts.length", "the landing");
+  assert.equal(await page.eval("game.state.ground.flat().length + game.state.cleared"), 31, "every block lands or gets away");
+  step("Updraft: a swipe carries a block, a flick moves it one row, and a line lifts what lies on it");
+
+  await reset(board);
+  await page.eval(`game.state.rafts.push({ y: 7, v: 0.03, links: 1, gone: 0, parts: [3, 4, 5].map((x) => ({ x, low: 0, blocks: [game.newBlock(game.state, x - 1), game.newBlock(game.state, x - 2)] })) })`);
+  const [fx, fy] = await place(3, 3);
+  await page.swipe([fx, fy], [fx, fy - 70], 60);
+  await page.until("game.state.rafts[0]?.parts[0].blocks.length === 3", "the shot to arrive");
+  await page.shot("updraft-shot", PHONE, "viewport");
+  assert.deepEqual(await column(3), [3, 5, 6]);
+  step("Updraft: a flick shoots the top block at a raft");
+
+  await reset(board);
+  await page.keys(["\uE013", " "]); // makes the frame appear
+  await sleep(150);
+  assert.ok(await page.eval("game.state.cursor !== null"));
+  await page.eval(`(() => { const s = game.state; for (let x = 0; x < 8; x++) game.addDrop(s, x, 7); s.junk.push({ from: 2, rows: 3, stage: 0, age: 0 }); })()`);
+  await sleep(1700);
+  await page.shot("updraft-weights", PHONE, "viewport");
+  assert.ok(await page.eval("game.state.ground.every((blocks) => blocks.at(-1).kind === 7)"));
+  await page.eval("(() => { window.steps = 0; const f = () => { window.steps++; requestAnimationFrame(f); }; f(); })()");
+  await sleep(2000);
+  step(`Updraft draws at ${Math.round((await page.eval("window.steps")) / 2)} frames a second`);
+  await reset(Array.from({ length: 8 }, (_, n) => Array.from({ length: n < 3 ? 12 : 6 }, (_, m) => 1 + ((n * 2 + m) % 6))));
+  await sleep(700);
+  await page.shot("updraft-top", PHONE, "viewport");
+  await page.until(`!document.getElementById("overlay").hidden`, "the loss", 20000);
+  step("Updraft ends when a column stays at the top");
+  noProblems(page);
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Three phones, each a window with the whole site, that hear only each other: a match of Quads from the lobby to the next one. */
@@ -890,7 +973,7 @@ async function run(check) {
 }
 
 if (SHOTS) await mkdir(SHOTS, { recursive: true });
-const PARTS = { pages: checkPages, sound: checkSound, quads: checkQuads, trios: checkTrios, play: checkPlay, friends: checkFriends, net: checkNet };
+const PARTS = { pages: checkPages, sound: checkSound, quads: checkQuads, trios: checkTrios, updraft: checkUpdraft, play: checkPlay, friends: checkFriends, net: checkNet };
 const only = option("--only");
 await Promise.all((only ? [PARTS[only]] : Object.values(PARTS)).map(run));
 if (!process.exitCode) step("no console errors or warnings");

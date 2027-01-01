@@ -15,7 +15,7 @@ we did. If work here shows the contract is wrong, change the architecture first 
 | M4 Falling blocks, solo | Built 2026-12-23; tested only in Node and headless Firefox | Tuning on real phones |
 | M5 Versus | Rules and bots built 2026-12-23; matches over sound built 2026-12-26; a few real two-player matches went well | Gate 3, then Gate 4 on real phones |
 | M6 Hardening | Not started | M5 |
-| M7 More games | *Trios* built 2026-12-23, solo and against bots; tested only in Node and headless Firefox | Tuning on real phones |
+| M7 More games | *Trios* built 2026-12-23 and *Updraft* 2026-12-31, solo and against bots; *Updraft* tuned with bots and after first tries by the user, not yet played over sound on real phones | Tuning on real phones |
 
 ## Decisions
 
@@ -32,6 +32,7 @@ we did. If work here shows the contract is wrong, change the architecture first 
 | D9 | *Quads* follows the versus rules of Tetris 99 where they fit 2–6 players; name, look, sound and wording stay original (D1) | 2026-12-23 |
 | D10 | Game 2 is *Trios*: block swapping in the manner of Tetris Attack, with the same versus rules as *Quads* | 2026-12-23 |
 | D11 | What two games need lives in one shared place (architecture section 8.1), moved there when the second needs it, not before | 2026-12-23 |
+| D12 | Game 3 is *Updraft*: an original game of the block-launching kind, with its own name, shapes, rules and numbers, and the same versus rules as the others | 2026-12-31 |
 
 ### Test devices
 
@@ -58,7 +59,7 @@ Two phrases in the original project notes were interpreted: "highest latency" as
 | K1 | **iPhones may play through their built-in call speaker (the quiet one above the screen, used for phone calls) instead of the loudspeaker, or crackle, while the microphone is open.** This could stop iPhones from working at all | [WebKit 326286](https://bugs.webkit.org/show_bug.cgi?id=326286), open: on iOS 27, echo cancellation on crackles; off is clean, but several reports say output moves to the call speaker. One reporter still got the loudspeaker | Test first (Gate 1), across all audio paths |
 | K2 | Some phones may filter or attenuate the band | Published iPhone 7/8 measurements show loss above about 19 kHz ([SonicPACT](https://arxiv.org/pdf/2012.04770)). A WebKit low-pass with echo cancellation off was [reported fixed](https://bugs.webkit.org/show_bug.cgi?id=192932) | `LOOP` sweep; lower the band if needed |
 | K3 | Strong echo when phones do not face each other | All profiles fail in the simulated "hard" room | Placement guidance in the lobby; profile R; range limit |
-| K4 | Copyright or trade-dress claim over a close Tetris copy | [Tetris v. Xio](https://docs.justia.com/cases/federal/district-courts/new-jersey/njdce/3:2009cv06115/235418/61) (2012) protected expression such as piece shapes, board dimensions and bright piece style, but not the rules | Decision D1 and architecture section 8.5: original look, and pieces drawn as single outlines. The standard shapes and 10×20 board remain, so some risk does too, accepted for a small non-commercial project (D7); both are data and easy to change. Not legal advice |
+| K4 | Copyright or trade-dress claim over a close Tetris copy | [Tetris v. Xio](https://docs.justia.com/cases/federal/district-courts/new-jersey/njdce/3:2009cv06115/235418/61) (2012) protected expression such as piece shapes, board dimensions and bright piece style, but not the rules | Decision D1 and architecture section 8.6: original look, and pieces drawn as single outlines. The standard shapes and 10×20 board remain, so some risk does too, accepted for a small non-commercial project (D7); both are data and easy to change. Not legal advice |
 | K5 | Clicks or tones audible, especially to children and pets | Many younger people hear 17–19 kHz | Single tone, smooth ramps, user-visible notice; ask testers |
 | K6 | iOS may delete offline files after about a week without use | Safari storage policy (from memory; confirm in M6) | Ask players to install to the home screen |
 
@@ -177,7 +178,7 @@ Conclusions from the first model, which the second bears out:
 ### M4 Falling blocks, solo
 Can run alongside M1–M3.
 - [x] Rules engine with deterministic replay tests
-- [x] Shared style: palette, themes, shapes and generated sound (architecture section 8.5)
+- [x] Shared style: palette, themes, shapes and generated sound (architecture section 8.6)
 - [x] Touch and keyboard controls, single-outline piece renderer
 - [x] Solo play
 - [ ] Tuning on phones: drag distance, flick speed, drop mistakes, frame rate
@@ -232,14 +233,18 @@ board itself. `diag.html` also lists the codes of recent matches, for when the g
 - [ ] Tuning *Trios* on phones: swipe distance, rise speed, wrong swaps, frame rate. Does a swipe that begins in the first column
   trigger the phone's own Back gesture? If so, widen the left margin or put the side column there
 
-Further candidates that suit delayed hazards: bubble shooting, block launching, fixed shooter. For each new game:
+- [x] *Updraft*: rules, touch and keys, drawing, bots, solo and practice
+- [ ] Tuning *Updraft* on phones: how far a raft rises, time to find a second line, block size, frame rate
+
+Further candidates that suit delayed hazards: bubble shooting, fixed shooter. For each new game:
 
 1. Write its rules as a section of the architecture, with what a clear is worth and how junk enters.
 2. Build the folder against the interface: rules, controls, drawing, bot, `index.js`. Add a panel and one line to the menu.
 3. If it needs something only another game has, move that to `src/games/shared/` first, and show that the other game still plays the same.
 4. Test: random play never breaks the board, whole bot matches end under 20% frame loss, drawing never changes state, the layout fits every screen.
 
-Not yet shared, to decide when a third game or M5 needs it: gesture recognition, and the lobby's choice of game.
+Not shared: gesture recognition. *Trios* and *Updraft* both drag blocks, but along different axes and with different second gestures; their key handling is alike
+and could move to `src/games/shared/`.
 
 ## Testing
 
@@ -312,6 +317,20 @@ distance, place, the site version shown on the page, and each report code, plus 
 ## Worklog
 
 Newest first. Each entry records what changed, what was verified and how, and what was learned.
+
+### 2026-12-31: *Updraft*
+- The user asked for a generic block-launching game and for fan-made versions to work from. The three found on GitHub (`kcgidw/graviton-game`, `kcgidw/graviton`,
+  `krieknini-hue/Meteos-Game-engine-and-physics-test`) have no licence, so nothing may be copied into a GPL project. The last also contains data taken from
+  a commercial game's ROM. **No code, numbers or art come from any of them**; only their file lists and readmes were looked at.
+- Rules, flight and numbers are our own. A line gives energy, which weight turns into height, so one formula covers every raft.
+- Tuned with bots only: a solo game lasts about 3 to 4 minutes, a match 1 to 3.
+- First try by the user, as a single page made from the same modules: getting over the top was too hard. A line now gives 75 instead of 46, further lines more, and rafts
+  sink slower. At the user's wish the top block of a column can be flicked up at a raft. An attack takes more blocks, as flights got bigger.
+- Then the user asked for an easier beginning that still gets harder. Before, only the pace followed the level. Now kinds of block and lift do too, and the pace starts slower.
+  Measured with a simulated beginner (slow, often wrong, no lines in flight): a solo game went from 164 to 279 s, with 50 to 55 s on each early level and 26 on the seventh.
+  Stronger early lines had made matches short and luck count for more, so an attack takes ten blocks and matches begin slower: two easy players last about 136 s.
+- That was a little too easy, so half of it was taken back: 25% more lift at level 1, a faster start, 50 blocks a level. The simulated beginner lasts about 220 s.
+  An attack takes twelve blocks. Over 150 matches the hard computer beats the easy one about 7 times in 10.
 
 ### 2026-12-31: Connection details in the game
 - Built M5b as planned, after a mockup the user approved: connection panel, thin plot, report code `GAME`, codes of the last 10 matches also on `diag.html`.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Draws Trios on a canvas in the shared style (architecture section 8.5). Never changes the game state.
+// Draws Trios on a canvas in the shared style (architecture section 8.6). Never changes the game state.
 
 import { isSolo } from "../shared/versus.js";
 import { PAD, PAUSE, STRIP, cardBoxes, drawAim, drawCard, drawMeter, text } from "../shared/view.js";

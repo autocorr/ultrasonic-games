@@ -441,7 +441,7 @@ news never changes a loss. Each phone works out all badges from the loss states 
 ### 8.2 Game 1: falling blocks
 
 Name: **Quads**. It uses familiar falling-block gameplay: the seven one-sided four-cell pieces, a 10×20 board, up to six
-next pieces as space allows, and a hold slot. Piece shapes, turning offsets and board size are data, not code. Presentation follows section 8.5.
+next pieces as space allows, and a hold slot. Piece shapes, turning offsets and board size are data, not code. Presentation follows section 8.6.
 
 **Pieces**
 
@@ -512,7 +512,45 @@ across or up, disappear.
 - Attacks from the same player join while the last one waiting has not begun its second warning.
 - A clear beside junk opens it, and any junk touching that. The lowest row of each slab becomes blocks from stream `16 + self`, which count as fallen from the clear.
 
-### 8.4 Mobile play
+### 8.4 Game 3: lifting blocks
+
+Name: **Updraft**. Blocks of six kinds fall one by one onto a board of 8×12. The player slides them up and down within their column, never sideways.
+Three or more of a kind in a line, across or up, become **burners** and lift everything that lies on them.
+
+**Moving**
+
+- A held block changes places with the one above or below it, a row in 4 ticks, until it is where the finger is. It goes along with a raft. Up to four
+  touches work at once. Weights cannot be moved or passed.
+
+**Flying**
+
+- What lifts off together is one **raft**. A line gives it energy: 75 for three blocks and 25 for each further one, in rows times weight. So a raft of
+  weight *w* rises 75/*w* rows, counting at least 5. Blocks weigh 1, weights 2.
+- The first levels are easier: a line gives 25% more at level 1, which fades out by level 7, and there are fewer kinds of block, 4 alone and 5 in a match, with one more
+  every two levels up to 6.
+- A line on a flying raft pushes all of it again, 40% harder for each line before. This is how a heavy raft gets over the top.
+- A block that is wholly above the top is gone. When the raft stops rising or is empty, all that left counts as one **flight**.
+- A raft sinks slowly. Each column of it lands by itself. Rafts that meet go on as one, with the lines of both.
+- **Shots:** the top block of a column on the ground can be flicked up at a raft above it. It joins the raft from below, moves the raft's blocks in that
+  column up one row, and pushes the raft a little by its own momentum. A line this makes counts. Without a raft above, the block stays, so shots are no way
+  out of a full column. Weights and burners cannot be shot. If the raft goes before the shot arrives, the block falls back.
+- On the ground a burner cools for 100 ticks and is then a block of a random kind, unlike its neighbours, from stream `16 + self`.
+
+**New blocks**
+
+- They are the same for everyone, from stream 1, and go to all columns in turn in random order. A full column passes its block on.
+- One comes every 48 ticks at level 1 and 8 at level 11 in a match; 56 and 6 alone, where the level rises every 50 blocks sent off. The player can hurry them: five
+  times as many, twice as fast.
+- While a column on the ground reaches the top, 240 ticks run down; a lower one gives all back. At zero the player loses. This time and cooling shrink to 40% at level 11.
+
+**Attack**, in half rows, plus the bonuses of section 8.1 if it is not zero: one for every twelve blocks of a flight, and one for each line on the raft after the first.
+
+**Junk**
+
+- Junk falls as single weights, four for each unit, spread evenly over the columns. Attacks from the same player join as in *Trios*.
+- A weight that has flown and lands breaks open into a block. One that leaves over the top counts like any block.
+
+### 8.5 Mobile play
 
 - Phones: portrait, one-handed, with targets of at least 48 CSS pixels (opponents: 44 on screens narrower than 360) and no
   browser gestures during play.
@@ -520,6 +558,9 @@ across or up, disappear.
   flick down to drop, flick up to hold.
 - *Trios:* swipe a block sideways to take it along, or just nudge it to swap once. A tap swaps with the side tapped. A swipe up raises
   one row; staying there, or holding the button, raises more. On phones of 360×600 or more, blocks are at least 40 CSS pixels wide.
+- *Updraft:* swipe a block up or down to take it along, or just flick it to move one row. A flick up on the top block of a column shoots it at a raft above; the flick must still be fast as the finger lifts, so that
+  a slow drag never shoots. A tap or a sideways swipe does nothing. Holding the button hurries.
+  The controls are above the board, so that eight columns fit: on phones of 360×600 or more, blocks are at least 39 CSS pixels wide.
 - With three or more players, tap an opponent, or the aim button, to aim.
 - *Quads:* a gesture belongs to the piece it began on. When that piece locks, the rest of the gesture must not drop, hold or pull the next
   one. Only one finger drags at a time; another may tap.
@@ -530,7 +571,7 @@ across or up, disappear.
 - 60 frames per second on mid-range phones. Drawing must never delay the modem worker.
 - Colour is never the only way to tell things apart.
 
-### 8.5 Visual and sound style
+### 8.6 Visual and sound style
 
 This applies to every game and page.
 
@@ -550,6 +591,7 @@ characters or piece colours. Pages must not describe a game by naming a commerci
   so a piece cut by a cleared row is redrawn as the shape that remains.
 - Each of the seven pieces has its own flat colour and no symbol on it. Shape is the cue that does not need colour.
 - *Trios:* each kind of block is a solid shape of its own as well as a colour: circle, square, triangle, diamond, cross. Nothing is drawn on top of it.
+- *Updraft:* hexagon, half disc, four-pointed star, ring, hourglass, slanted bar. A burner is a square of ink with an arrow in it, and blinks before it is a block again.
 - Junk is an ink outline with no fill.
 - Motion is short and functional, and respects the reduced-motion setting.
 

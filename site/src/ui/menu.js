@@ -5,12 +5,13 @@ import quads from "../games/quads/index.js";
 import { badgesOf } from "../games/shared/versus.js";
 import { aimKey } from "../games/shared/view.js";
 import trios from "../games/trios/index.js";
+import updraft from "../games/updraft/index.js";
 import { makePractice } from "../session/practice.js";
 import { matchSeed } from "../shared/random.js";
 import { play } from "./play.js";
 
 /** Every game on the menu. Its buttons are found by its name: `quads-solo`, `quads-practice`. */
-export const GAMES = [quads, trios];
+export const GAMES = [quads, trios, updraft];
 export const SETTINGS = "settings";
 const storeOf = (name) => `ultrasonic-games:${name.toLowerCase()}`;
 

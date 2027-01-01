@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Turns touches and keys into one input per tick for Trios (architecture section 8.4). No DOM: events and their times are passed in.
+// Turns touches and keys into one input per tick for Trios (architecture section 8.5). No DOM: events and their times are passed in.
 
 const TAP_MS = 450;
 const SWIPE_PX = 10; // a shorter movement to the side is a tap

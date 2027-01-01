@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Draws Quads on a canvas in the shared style (architecture section 8.5). Never changes the game state.
+// Draws Quads on a canvas in the shared style (architecture section 8.6). Never changes the game state.
 
 import { COLUMNS, JUNK, KIND, LINK, PIECES, ROWS, VISIBLE_ROWS } from "./pieces.js";
 import { CLEAR_TICKS, PREVIEW, TICKS_PER_SECOND, dropDistance, kindOf, linksOf, speedOf } from "./rules.js";

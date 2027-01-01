@@ -173,6 +173,41 @@
       </details>
     </section>
 
+    <section class="panel" aria-labelledby="updraft">
+      <div class="game">
+        <!-- Two of its shapes, carried by a burner. -->
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M6 12L12 2H24L30 12L24 22H12Z" fill="var(--piece-5)"/>
+          <path d="M46 1L49.5 8.5L57 12L49.5 15.5L46 23L42.5 15.5L35 12L42.5 8.5Z" fill="var(--piece-2)"/>
+          <path d="M6 26H58V46H6Z" fill="var(--ink)"/>
+          <path d="M18 30L25 42H11ZM46 30L53 42H39Z" fill="var(--bg)"/>
+          <path d="M11 49H25L18 62ZM39 49H53L46 62Z" fill="var(--accent-2)"/>
+        </svg>
+        <div>
+          <h2 id="updraft">Updraft</h2>
+          <p>Line up blocks to lift the stack, and carry it over the top onto your friends.</p>
+        </div>
+      </div>
+      <div class="fields">
+        <button id="updraft-solo" class="btn-primary" disabled>Play alone</button>
+        <button id="updraft-practice" disabled>Play the computer</button>
+      </div>
+      <details>
+        <summary>How to play</summary>
+        <p><strong>Touch:</strong> slide a block up or down and it follows your finger past the others in its column. Blocks never
+          move sideways. Flick the top block of a column up to shoot it at a raft above it. Hold Hurry to bring new blocks faster.</p>
+        <p><strong>Keys:</strong> arrows move the frame, Space swaps the two blocks in it, F shoots the top block of its column, Shift hurries, P pauses, 1 to 4 choose an aim.</p>
+        <p><strong>Goal:</strong> three or more of a kind in a line become burners and lift everything on top of them. A heavy raft
+          does not get far: line up more blocks on it while it flies. A block shot at a raft joins it from below and moves that column of it up a row, which can make a line too. What passes the top is gone. You lose if a column
+          stays at the top too long. The red bar shows the time left.</p>
+        <p><strong>Attacks:</strong> sending off twelve or more blocks at once drops weights on others, and so does each further line on one raft.
+          Your attack first blocks what is coming to you, shown beside the board. Weights cannot be moved by hand. Lift
+          them: they leave over the top, or break into blocks when they land.</p>
+        <p><strong>Three or more players:</strong> tap a player to aim at them, or tap Aim to change how you choose. An arrow
+          marks who aims at you. Each player you finish gives a badge, which makes your attacks stronger.</p>
+      </details>
+    </section>
+
     <section class="panel" aria-labelledby="settings">
       <h2 id="settings">Settings</h2>
       <div class="fields">

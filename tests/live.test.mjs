@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import quads from "../site/src/games/quads/index.js";
 import trios from "../site/src/games/trios/index.js";
+import updraft from "../site/src/games/updraft/index.js";
 import { PHASE, readNet } from "../site/src/games/shared/versus.js";
 import { makeLiveMatch } from "../site/src/session/live.js";
 
@@ -38,7 +39,7 @@ function open(game = quads, self = 1) {
 }
 
 test("the match clock says how many ticks are due, through shifts and stalls", () => {
-  for (const game of [quads, trios]) {
+  for (const game of [quads, trios, updraft]) {
     const { station, match, run } = open(game);
     station.time = START - 48000;
     assert.equal(run(), 0);
